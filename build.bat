@@ -99,7 +99,7 @@ echo [2/2] Compiling NativeDock.exe (C++17, x64)...
     "%ROOT_DIR%src\settings\SettingsWindow.cpp" ^
     "%BUILD_DIR%\app.res" ^
     -o "%OUT_DIR%\NativeDock.exe" ^
-    -ld2d1 -ldwrite -ldwmapi -luser32 -lole32 -luuid -lshell32 -lshcore -lcomdlg32 -lwindowscodecs -ladvapi32
+    -ld2d1 -ldwrite -ldwmapi -luser32 -lole32 -luuid -lshell32 -lshcore -lcomdlg32 -lwindowscodecs -ladvapi32 -lcomctl32
 
 if %ERRORLEVEL% NEQ 0 (
     echo [ERROR] Compilation failed.

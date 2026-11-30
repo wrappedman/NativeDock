@@ -238,6 +238,7 @@ bool ConfigManager::ParseJson(const std::string& json) {
     if (ExtractBoolField(json, "startWithWindows", b)) m_settings.startWithWindows = b;
     if (ExtractNumberField(json, "monitorIndex", num)) m_settings.monitorIndex = static_cast<int>(num);
 
+    if (ExtractBoolField(json, "darkMode", b)) m_settings.darkMode = b;
     if (ExtractNumberField(json, "backgroundOpacity", num)) m_settings.backgroundOpacity = static_cast<float>(std::clamp(num, 0.1, 1.0));
     if (ExtractNumberField(json, "cornerRadius", num)) m_settings.cornerRadius = static_cast<float>(std::clamp(num, 0.0, 32.0));
     if (ExtractNumberField(json, "iconSpacing", num)) m_settings.iconSpacing = static_cast<float>(std::clamp(num, 4.0, 32.0));
@@ -298,6 +299,7 @@ std::string ConfigManager::SerializeJson() const {
     ss << "  \"configVersion\": " << m_settings.configVersion << ",\n";
     ss << "  \"startWithWindows\": " << (m_settings.startWithWindows ? "true" : "false") << ",\n";
     ss << "  \"monitorIndex\": " << m_settings.monitorIndex << ",\n";
+    ss << "  \"darkMode\": " << (m_settings.darkMode ? "true" : "false") << ",\n";
     ss << "  \"backgroundOpacity\": " << m_settings.backgroundOpacity << ",\n";
     ss << "  \"cornerRadius\": " << m_settings.cornerRadius << ",\n";
     ss << "  \"iconSpacing\": " << m_settings.iconSpacing << ",\n";

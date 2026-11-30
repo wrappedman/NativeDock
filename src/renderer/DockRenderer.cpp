@@ -219,19 +219,19 @@ void DockRenderer::Render() {
     );
 
     Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> bgBrush;
-    m_renderTarget->CreateSolidColorBrush(
-        D2D1::ColorF(0.13f, 0.14f, 0.17f, s.backgroundOpacity),
-        bgBrush.GetAddressOf()
-    );
+    D2D1_COLOR_F bgColor = s.darkMode
+        ? D2D1::ColorF(0.11f, 0.12f, 0.15f, s.backgroundOpacity)
+        : D2D1::ColorF(0.94f, 0.95f, 0.97f, s.backgroundOpacity);
+    m_renderTarget->CreateSolidColorBrush(bgColor, bgBrush.GetAddressOf());
     if (bgBrush) {
         m_renderTarget->FillRoundedRectangle(bgRect, bgBrush.Get());
     }
 
     Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> borderBrush;
-    m_renderTarget->CreateSolidColorBrush(
-        D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.22f),
-        borderBrush.GetAddressOf()
-    );
+    D2D1_COLOR_F borderColor = s.darkMode
+        ? D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.20f)
+        : D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.14f);
+    m_renderTarget->CreateSolidColorBrush(borderColor, borderBrush.GetAddressOf());
     if (borderBrush) {
         m_renderTarget->DrawRoundedRectangle(bgRect, borderBrush.Get(), 1.0f * m_dpiScale);
     }
@@ -246,10 +246,19 @@ void DockRenderer::Render() {
     Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> textBrush;
     Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> dotBrush;
 
-    m_renderTarget->CreateSolidColorBrush(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.25f), sepBrush.GetAddressOf());
+    m_renderTarget->CreateSolidColorBrush(
+        s.darkMode ? D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.25f) : D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.18f),
+        sepBrush.GetAddressOf()
+    );
     m_renderTarget->CreateSolidColorBrush(D2D1::ColorF(0.24f, 0.45f, 0.85f, 1.0f), fallbackBrush.GetAddressOf());
-    m_renderTarget->CreateSolidColorBrush(D2D1::ColorF(D2D1::ColorF::White), textBrush.GetAddressOf());
-    m_renderTarget->CreateSolidColorBrush(D2D1::ColorF(0.95f, 0.95f, 0.95f, 0.92f), dotBrush.GetAddressOf());
+    m_renderTarget->CreateSolidColorBrush(
+        s.darkMode ? D2D1::ColorF(D2D1::ColorF::White) : D2D1::ColorF(0.12f, 0.12f, 0.14f, 1.0f),
+        textBrush.GetAddressOf()
+    );
+    m_renderTarget->CreateSolidColorBrush(
+        s.darkMode ? D2D1::ColorF(0.95f, 0.95f, 0.95f, 0.92f) : D2D1::ColorF(0.20f, 0.20f, 0.24f, 0.85f),
+        dotBrush.GetAddressOf()
+    );
 
     float cursor = pad;
     for (size_t i = 0; i < items.size(); ++i) {

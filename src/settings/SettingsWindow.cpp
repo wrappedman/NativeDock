@@ -1,5 +1,6 @@
 #include "SettingsWindow.h"
 
+#include <commctrl.h>
 #include <algorithm>
 #include <string>
 
@@ -17,10 +18,11 @@ namespace {
         IDC_CHK_BOUNCE = 1006,
         IDC_CHK_TOOLTIPS = 1007,
         IDC_CHK_INDICATORS = 1008,
-        IDC_EDT_ICONSIZE = 1009,
-        IDC_EDT_OPACITY = 1010,
-        IDC_EDT_RADIUS = 1011,
-        IDC_EDT_SPACING = 1012,
+        IDC_CHK_DARKMODE = 1017,
+        IDC_SLD_ICONSIZE = 1009,
+        IDC_SLD_OPACITY = 1010,
+        IDC_SLD_RADIUS = 1011,
+        IDC_SLD_SPACING = 1012,
         IDC_BTN_BACKUP = 1013,
         IDC_BTN_RESET = 1014,
         IDC_BTN_APPLY = 1015,
@@ -140,17 +142,20 @@ void SettingsWindow::CreateControls() {
 
     // Appearance
     addCtrl(L"STATIC", L"Appearance", SS_LEFT, 20, y, 200, 20, 0); y += 24;
-    addCtrl(L"STATIC", L"Icon Size (24-96):", SS_LEFT, 28, y + 3, 130, 20, 0);
-    addCtrl(L"EDIT", L"", WS_BORDER | ES_NUMBER, 170, y, 70, 22, IDC_EDT_ICONSIZE); y += 28;
+    addCtrl(L"BUTTON", L"Dark Mode (macOS Frosted Dark)", BS_AUTOCHECKBOX, 28, y, 260, 22, IDC_CHK_DARKMODE); y += 26;
 
-    addCtrl(L"STATIC", L"Opacity (10-100%):", SS_LEFT, 28, y + 3, 130, 20, 0);
-    addCtrl(L"EDIT", L"", WS_BORDER | ES_NUMBER, 170, y, 70, 22, IDC_EDT_OPACITY); y += 28;
+    auto addSlider = [&](const wchar_t* label, int id, int minVal, int maxVal) {
+        addCtrl(L"STATIC", label, SS_LEFT, 28, y + 4, 130, 20, 0);
+        HWND sld = addCtrl(TRACKBAR_CLASSW, L"", TBS_HORZ | TBS_AUTOTICKS, 165, y, 220, 26, id);
+        SendMessageW(sld, TBM_SETRANGE, TRUE, MAKELPARAM(minVal, maxVal));
+        y += 30;
+    };
 
-    addCtrl(L"STATIC", L"Corner Radius (0-32):", SS_LEFT, 28, y + 3, 130, 20, 0);
-    addCtrl(L"EDIT", L"", WS_BORDER | ES_NUMBER, 170, y, 70, 22, IDC_EDT_RADIUS); y += 28;
-
-    addCtrl(L"STATIC", L"Icon Spacing (4-32):", SS_LEFT, 28, y + 3, 130, 20, 0);
-    addCtrl(L"EDIT", L"", WS_BORDER | ES_NUMBER, 170, y, 70, 22, IDC_EDT_SPACING); y += 36;
+    addSlider(L"Icon Size (24-96):", IDC_SLD_ICONSIZE, 24, 96);
+    addSlider(L"Opacity (10-100%):", IDC_SLD_OPACITY, 10, 100);
+    addSlider(L"Corner Radius (0-32):", IDC_SLD_RADIUS, 0, 32);
+    addSlider(L"Icon Spacing (4-32):", IDC_SLD_SPACING, 4, 32);
+    y += 8;
 
     // Advanced & Actions
     addCtrl(L"BUTTON", L"Backup Config", 0, 20, y, 105, 28, IDC_BTN_BACKUP);
@@ -169,11 +174,12 @@ void SettingsWindow::LoadFromConfig() {
     CheckDlgButton(m_hwnd, IDC_CHK_BOUNCE, s.enableBounce ? BST_CHECKED : BST_UNCHECKED);
     CheckDlgButton(m_hwnd, IDC_CHK_TOOLTIPS, s.enableTooltips ? BST_CHECKED : BST_UNCHECKED);
     CheckDlgButton(m_hwnd, IDC_CHK_INDICATORS, s.showRunningIndicators ? BST_CHECKED : BST_UNCHECKED);
+    CheckDlgButton(m_hwnd, IDC_CHK_DARKMODE, s.darkMode ? BST_CHECKED : BST_UNCHECKED);
 
-    SetDlgItemInt(m_hwnd, IDC_EDT_ICONSIZE, static_cast<UINT>(s.iconSize), FALSE);
-    SetDlgItemInt(m_hwnd, IDC_EDT_OPACITY, static_cast<UINT>(s.backgroundOpacity * 100.0f), FALSE);
-    SetDlgItemInt(m_hwnd, IDC_EDT_RADIUS, static_cast<UINT>(s.cornerRadius), FALSE);
-    SetDlgItemInt(m_hwnd, IDC_EDT_SPACING, static_cast<UINT>(s.iconSpacing), FALSE);
+    SendDlgItemMessageW(m_hwnd, IDC_SLD_ICONSIZE, TBM_SETPOS, TRUE, static_cast<LPARAM>(s.iconSize));
+    SendDlgItemMessageW(m_hwnd, IDC_SLD_OPACITY, TBM_SETPOS, TRUE, static_cast<LPARAM>(s.backgroundOpacity * 100.0f));
+    SendDlgItemMessageW(m_hwnd, IDC_SLD_RADIUS, TBM_SETPOS, TRUE, static_cast<LPARAM>(s.cornerRadius));
+    SendDlgItemMessageW(m_hwnd, IDC_SLD_SPACING, TBM_SETPOS, TRUE, static_cast<LPARAM>(s.iconSpacing));
 }
 
 void SettingsWindow::SaveToConfig() {
@@ -186,11 +192,12 @@ void SettingsWindow::SaveToConfig() {
     s.enableBounce = (IsDlgButtonChecked(m_hwnd, IDC_CHK_BOUNCE) == BST_CHECKED);
     s.enableTooltips = (IsDlgButtonChecked(m_hwnd, IDC_CHK_TOOLTIPS) == BST_CHECKED);
     s.showRunningIndicators = (IsDlgButtonChecked(m_hwnd, IDC_CHK_INDICATORS) == BST_CHECKED);
+    s.darkMode = (IsDlgButtonChecked(m_hwnd, IDC_CHK_DARKMODE) == BST_CHECKED);
 
-    s.iconSize = static_cast<float>(std::clamp<int>(GetDlgItemInt(m_hwnd, IDC_EDT_ICONSIZE, nullptr, FALSE), 24, 96));
-    s.backgroundOpacity = static_cast<float>(std::clamp<int>(GetDlgItemInt(m_hwnd, IDC_EDT_OPACITY, nullptr, FALSE), 10, 100)) / 100.0f;
-    s.cornerRadius = static_cast<float>(std::clamp<int>(GetDlgItemInt(m_hwnd, IDC_EDT_RADIUS, nullptr, FALSE), 0, 32));
-    s.iconSpacing = static_cast<float>(std::clamp<int>(GetDlgItemInt(m_hwnd, IDC_EDT_SPACING, nullptr, FALSE), 4, 32));
+    s.iconSize = static_cast<float>(SendDlgItemMessageW(m_hwnd, IDC_SLD_ICONSIZE, TBM_GETPOS, 0, 0));
+    s.backgroundOpacity = static_cast<float>(SendDlgItemMessageW(m_hwnd, IDC_SLD_OPACITY, TBM_GETPOS, 0, 0)) / 100.0f;
+    s.cornerRadius = static_cast<float>(SendDlgItemMessageW(m_hwnd, IDC_SLD_RADIUS, TBM_GETPOS, 0, 0));
+    s.iconSpacing = static_cast<float>(SendDlgItemMessageW(m_hwnd, IDC_SLD_SPACING, TBM_GETPOS, 0, 0));
 
     SetStartupWithWindows(s.startWithWindows);
     m_config.Save();
@@ -219,6 +226,10 @@ LRESULT SettingsWindow::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
     case WM_CREATE:
         CreateControls();
         LoadFromConfig();
+        return 0;
+
+    case WM_HSCROLL:
+        SaveToConfig();
         return 0;
 
     case WM_COMMAND: {

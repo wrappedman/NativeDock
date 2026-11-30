@@ -26,6 +26,7 @@ namespace {
     constexpr UINT ID_CTX_MOVE_RIGHT = 41004;
     constexpr UINT ID_CTX_ADD_SEP = 41005;
     constexpr UINT ID_CTX_SETTINGS = 41006;
+    constexpr UINT ID_CTX_CHANGE_ICON = 41007;
 }
 
 DockWindow::DockWindow(HINSTANCE hInstance)
@@ -195,6 +196,7 @@ void DockWindow::ShowItemContextMenu(int index, POINT screenPt) {
     if (index >= 0 && index < static_cast<int>(items.size())) {
         if (!items[index].isSeparator) {
             AppendMenuW(menu, MF_STRING, ID_CTX_LAUNCH, L"Launch");
+            AppendMenuW(menu, MF_STRING, ID_CTX_CHANGE_ICON, L"Change Icon...");
             AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
         }
         if (index > 0) {
@@ -418,6 +420,24 @@ LRESULT DockWindow::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
         case ID_CTX_LAUNCH:
             if (m_contextIndex >= 0 && m_contextIndex < static_cast<int>(items.size())) {
                 ShortcutManager::LaunchItem(items[m_contextIndex]);
+            }
+            return 0;
+        case ID_CTX_CHANGE_ICON:
+            if (m_contextIndex >= 0 && m_contextIndex < static_cast<int>(items.size())) {
+                wchar_t iconBuf[MAX_PATH]{};
+                OPENFILENAMEW ofn{};
+                ofn.lStructSize = sizeof(OPENFILENAMEW);
+                ofn.hwndOwner = m_hwnd;
+                ofn.lpstrFilter = L"Icons & Executables (*.ico;*.exe)\0*.ico;*.exe\0All Files (*.*)\0*.*\0";
+                ofn.lpstrFile = iconBuf;
+                ofn.nMaxFile = MAX_PATH;
+                ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST;
+                if (GetOpenFileNameW(&ofn)) {
+                    items[m_contextIndex].customIconPath = iconBuf;
+                    m_iconMgr.ClearCache();
+                    m_config.Save();
+                    InvalidateRect(m_hwnd, nullptr, FALSE);
+                }
             }
             return 0;
         case ID_CTX_REMOVE:

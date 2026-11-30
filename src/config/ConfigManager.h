@@ -34,6 +34,7 @@ struct DockSettings {
     int monitorIndex = 0;
 
     // Appearance
+    bool darkMode = true;
     float backgroundOpacity = 0.72f;
     float cornerRadius = 18.0f;
     float iconSpacing = 12.0f;
