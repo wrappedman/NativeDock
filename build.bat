@@ -83,7 +83,7 @@ if %ERRORLEVEL% NEQ 0 (
 )
 
 echo [2/2] Compiling NativeDock.exe (C++17, x64)...
-%GPP% -std=c++17 -O2 -Wall -Wextra -mwindows ^
+%GPP% -std=c++17 -O2 -Wall -Wextra -mwindows -municode ^
     -DUNICODE -D_UNICODE -DWIN32_LEAN_AND_MEAN -DNOMINMAX ^
     "%ROOT_DIR%src\main.cpp" ^
     "%ROOT_DIR%src\app\ApplicationCore.cpp" ^
