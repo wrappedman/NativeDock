@@ -32,6 +32,8 @@ private:
     enum { TabCount = 4 };
 
     static LRESULT CALLBACK WindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam);
+    static LRESULT CALLBACK TabStripProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam,
+                                         UINT_PTR subclass, DWORD_PTR self);
     LRESULT HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam);
 
     int  S(int dip) const { return MulDiv(dip, static_cast<int>(m_dpi), 96); }

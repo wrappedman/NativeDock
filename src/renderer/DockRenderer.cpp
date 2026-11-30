@@ -250,6 +250,7 @@ bool DockRenderer::PresentLayered() {
                     static_cast<const unsigned char*>(mapped.pData) + static_cast<size_t>(y) * mapped.RowPitch, rowBytes);
     }
     m_d3dCtx->Unmap(m_layerStaging.Get(), 0);
+    DrawTooltipGdi();                      // DirectWrite glyphs cannot be trusted on this path
 
     SIZE size{ static_cast<LONG>(m_width), static_cast<LONG>(m_height) };
     POINT src{ 0, 0 };
@@ -530,6 +531,7 @@ void DockRenderer::DiscardDeviceResources() {
     m_layerStaging.Reset();
     m_d3dCtx.Reset();
     if (m_dib) { SelectObject(m_memDc, m_dibOld); DeleteObject(m_dib); m_dib = nullptr; m_dibOld = nullptr; m_dibBits = nullptr; }
+    if (m_tipFont) { DeleteObject(m_tipFont); m_tipFont = nullptr; }
     m_d2dDevice.Reset();
     m_d3d.Reset();
     m_transparent = m_compositionRequested;   // re-evaluate the alpha path on the next device creation
@@ -570,10 +572,20 @@ void DockRenderer::Resize(UINT widthPx, UINT heightPx) {
 // Brushes, text formats, geometry
 // ---------------------------------------------------------------------------
 void DockRenderer::EnsureBrushes() {
-    if (!m_brushesDirty) return;
-    m_brushesDirty = false;
-    ID2D1DeviceContext* dc = m_dc.Get();
     const auto& s = m_config.Settings();
+    // The brushes cache the theme, the blur state and the background opacity, so they have
+    // to be rebuilt whenever one of them changes - which now happens live, while the
+    // settings window is open (no device reset in between).
+    if (!m_brushesDirty && m_brFill && m_brTipBg && m_brTipText &&
+        m_brushDark == m_dark && m_brushBlur == m_blurEnabled &&
+        std::fabs(m_brushOpacity - s.backgroundOpacity) < 0.001f) {
+        return;
+    }
+    m_brushesDirty = false;
+    m_brushDark = m_dark;
+    m_brushBlur = m_blurEnabled;
+    m_brushOpacity = s.backgroundOpacity;
+    ID2D1DeviceContext* dc = m_dc.Get();
     const bool dark = m_dark;
 
     auto solid = [&](const D2D1_COLOR_F& c) {
@@ -582,8 +594,9 @@ void DockRenderer::EnsureBrushes() {
         return b;
     };
 
-    float alpha = s.backgroundOpacity;
-    if (!m_blurEnabled) alpha = std::max(alpha, 0.82f);   // no frosted glass behind: keep the fill readable
+    // The opacity slider is honoured exactly. Without frosted glass the pill is simply more
+    // transparent - that is what the user asked for; the icon shadows keep the icons readable.
+    const float alpha = std::clamp(s.backgroundOpacity, 0.05f, 1.0f);
     m_brFill = solid(dark ? D2D1::ColorF(0.09f, 0.09f, 0.11f, alpha) : D2D1::ColorF(0.94f, 0.95f, 0.97f, alpha));
 
     D2D1_GRADIENT_STOP stops[2] = {
@@ -900,9 +913,11 @@ void DockRenderer::UpdateLayout() {
         shift = m_m.baseStart;                                   // the gap replaces the slot: no net growth
     } else if (insert >= 0) {
         shift = (m_m.areaLen - total) * 0.5f;                    // drop preview: keep the group centred
-    } else if (m_m.magnify && m_cursorInside) {
-        shift = m_cursorAlong - MagnifiedPosOf(m_cursorAlong);   // the base point under the cursor stays put
     } else {
+        // Magnified or not, the group stays centred: the dock keeps its length and its place
+        // and the magnification "wave" travels along it under the pointer, as on macOS.
+        // (Anchoring the point under the cursor instead makes the whole pill slide and
+        // wobble while the pointer moves, which looks wrong.)
         shift = (m_m.areaLen - total) * 0.5f;
     }
 
@@ -932,28 +947,6 @@ void DockRenderer::UpdateLayout() {
     if (dragging) {
         m_anim.SetTargetAlong(static_cast<size_t>(drag), gapAlong + shift);
     }
-}
-
-// Position of base-layout point p inside the magnified layout, before the shift is applied
-// (m_layout[i].along holds the unshifted prefix at this point). Spacing between entries is not
-// magnified, so a point in a gap maps linearly across it - the mapping is continuous in p.
-float DockRenderer::MagnifiedPosOf(float p) const {
-    const int n = static_cast<int>(m_layout.size());
-    if (n == 0) return p;
-    const float first = m_layout[0].baseAlong;
-    if (p <= first) return p - first;
-    for (int i = 0; i < n; ++i) {
-        const Layout& L = m_layout[i];
-        const float baseEnd = L.baseAlong + L.baseLen;
-        if (p < baseEnd) {
-            const float t = L.baseLen > 0.0f ? (p - L.baseAlong) / L.baseLen : 0.0f;
-            return L.along + t * L.len;
-        }
-        const bool last = (i + 1 >= n);
-        const float nextBase = last ? baseEnd : m_layout[i + 1].baseAlong;
-        if (p < nextBase || last) return L.along + L.len + (p - baseEnd);
-    }
-    return p;
 }
 
 // ---------------------------------------------------------------------------
@@ -1227,6 +1220,7 @@ void DockRenderer::Render() {
 
     int tooltipEntry = -1;
     float tooltipCenter = 0, tooltipBottom = 0;
+    m_tipText.clear();                     // only set again when a tooltip is drawn this frame
 
     for (int i = 0; i < n; ++i) {
         if (i == m_dragEntry) continue;
@@ -1509,6 +1503,34 @@ void DockRenderer::DrawTooltip(ID2D1DeviceContext* dc, int entry, float alongCen
     std::wstring text = draggingOut ? L"Remove" : EntryName(entry);
     if (text.empty()) return;
 
+    if (m_presentation == Presentation::Layered) {
+        // No swap chain: the frame is read back into a DIB, so the label is painted with GDI
+        // there (PresentLayered -> DrawTooltipGdi). Only the geometry is computed here.
+        m_tipText.clear();
+        IDWriteTextLayout* layout = TextLayout(text, m_tipFormat.Get(), 320.0f, m_tipLayout, m_tipKey);
+        if (layout) {
+            DWRITE_TEXT_METRICS mm{};
+            layout->GetMetrics(&mm);
+            const float w = mm.width + 2 * kTooltipPadX;
+            const float h = mm.height + 2 * kTooltipPadY;
+            const float winW = Dip(m_width, m_dpi);
+            float left = alongCenter - w * 0.5f;
+            left = std::clamp(left, 2.0f, std::max(2.0f, winW - w - 2.0f));
+            const float top = std::max(0.0f, bottomCross - kTooltipGap - h);
+            m_tipRectPx.left   = Px(left, m_dpi);
+            m_tipRectPx.top    = Px(top, m_dpi);
+            m_tipRectPx.right  = Px(left + w, m_dpi);
+            m_tipRectPx.bottom = Px(top + h, m_dpi);
+            m_tipText = text;
+        }
+        if (m_tipLogs++ < 2) {
+            ND_LOGI(Format(L"tooltip (layered/GDI): \"%ls\" box=%ldx%ld px at %ld,%ld", text.c_str(),
+                           m_tipRectPx.right - m_tipRectPx.left, m_tipRectPx.bottom - m_tipRectPx.top,
+                           m_tipRectPx.left, m_tipRectPx.top));
+        }
+        return;
+    }
+
     IDWriteTextLayout* layout = TextLayout(text, m_tipFormat.Get(), 320.0f, m_tipLayout, m_tipKey);
     if (!layout || !m_brTipBg || !m_brTipText) return;
 
@@ -1524,6 +1546,57 @@ void DockRenderer::DrawTooltip(ID2D1DeviceContext* dc, int entry, float alongCen
     D2D1_RECT_F box = D2D1::RectF(left, top, left + w, top + h);
     dc->FillRoundedRectangle(D2D1::RoundedRect(box, h * 0.5f, h * 0.5f), m_brTipBg.Get());
     dc->DrawTextLayout(D2D1::Point2F(left + kTooltipPadX, top + kTooltipPadY), layout, m_brTipText.Get(), D2D1_DRAW_TEXT_OPTIONS_NONE);
+    if (m_tipLogs++ < 2) {
+        ND_LOGI(Format(L"tooltip (Direct2D): \"%ls\" box=%.0fx%.0f dip, dark=%ls, textBrush=%ls", text.c_str(), w, h,
+                       m_dark ? L"yes" : L"no", m_brTipText ? L"ok" : L"MISSING"));
+    }
+}
+
+// GDI tooltip on the layered path. GDI writes alpha = 0 into a 32-bit DIB, so every pixel
+// that was painted has to be made opaque afterwards, or UpdateLayeredWindow would show
+// nothing at all. A rounded clip region keeps the corners transparent.
+void DockRenderer::DrawTooltipGdi() {
+    if (m_tipText.empty() || !m_memDc || !m_dibBits) return;
+    const RECT r = m_tipRectPx;
+    const int w = r.right - r.left, h = r.bottom - r.top;
+    if (w <= 2 || h <= 2) return;
+
+    if (!m_tipFont) {
+        LOGFONTW lf{};
+        lf.lfHeight = -MulDiv(12, static_cast<int>(m_dpi), 96);
+        lf.lfWeight = FW_NORMAL;
+        lf.lfQuality = ANTIALIASED_QUALITY;
+        wcscpy(lf.lfFaceName, L"Segoe UI");
+        m_tipFont = CreateFontIndirectW(&lf);
+        if (!m_tipFont) m_tipFont = static_cast<HFONT>(GetStockObject(DEFAULT_GUI_FONT));
+    }
+
+    const int radius = std::max(4, h);                       // CreateRoundRectRgn takes the diameter
+    HRGN rgn = CreateRoundRectRgn(r.left, r.top, r.right + 1, r.bottom + 1, radius, radius);
+    HBRUSH bg = CreateSolidBrush(m_dark ? RGB(30, 30, 34) : RGB(248, 248, 250));
+    const int saved = SaveDC(m_memDc);
+    if (rgn) SelectClipRgn(m_memDc, rgn);
+    FillRect(m_memDc, &r, bg);
+    SetBkMode(m_memDc, TRANSPARENT);
+    SetTextColor(m_memDc, m_dark ? RGB(246, 246, 249) : RGB(24, 24, 28));
+    SelectObject(m_memDc, m_tipFont);
+    RECT tr = r;
+    tr.left  += MulDiv(kTooltipPadX, static_cast<int>(m_dpi), 96);
+    tr.right -= MulDiv(kTooltipPadX, static_cast<int>(m_dpi), 96);
+    DrawTextW(m_memDc, m_tipText.c_str(), -1, &tr,
+              DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
+    RestoreDC(m_memDc, saved);
+
+    for (LONG y = std::max<LONG>(0, r.top); y < std::min<LONG>(r.bottom, static_cast<LONG>(m_height)); ++y) {
+        unsigned char* row = m_dibBits + static_cast<size_t>(y) * m_width * 4u;
+        for (LONG x = std::max<LONG>(0, r.left); x < std::min<LONG>(r.right, static_cast<LONG>(m_width)); ++x) {
+            if (!rgn || PtInRegion(rgn, static_cast<int>(x), static_cast<int>(y))) {
+                row[static_cast<size_t>(x) * 4u + 3u] = 255;   // premultiplied alpha of what GDI drew
+            }
+        }
+    }
+    if (bg) DeleteObject(bg);
+    if (rgn) DeleteObject(rgn);
 }
 
 void DockRenderer::DrawDraggedIcon(ID2D1DeviceContext* dc) {

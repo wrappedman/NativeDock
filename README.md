@@ -134,6 +134,10 @@ tools/xcompile.sh           cross-compile check with Zig's MinGW-w64 (Linux/macO
 - `resources/sample.png` referenced by the design brief is not part of the repository.
 - On drivers without per-pixel-alpha swap chains the dock uses the layered path described above:
   same look, no blur-behind, and one read-back per presented frame.
-- The settings window uses the Windows dark visual style (`DarkMode_Explorer` / `DarkMode_ItemsView`
-  parts, title bar via `DWMWA_USE_IMMERSIVE_DARK_MODE`) with a hand-painted tab strip; on Windows
-  versions without those parts the controls fall back to the classic light look.
+- The settings window is dark on every Windows version: the tab strip, the page card, the
+  buttons, the checkboxes, the sliders and the combo boxes are painted by the program
+  (`WM_DRAWITEM` / `NM_CUSTOMDRAW` / a combo subclass), so they do not depend on the undocumented
+  `DarkMode_*` visual-style parts; only the title bar uses `DWMWA_USE_IMMERSIVE_DARK_MODE` and the
+  item list uses `DarkMode_ItemsView` when the OS provides it.
+- On the layered presentation path the tooltip label is painted with GDI into the DIB instead of
+  DirectWrite, because glyph rendering does not reach the screen on those drivers.

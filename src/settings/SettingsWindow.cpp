@@ -29,6 +29,7 @@ namespace {
     constexpr int kClientW = 620;
     constexpr int kClientH = 516;
     constexpr int kTabX = 10, kTabY = 10, kTabW = 600, kTabH = 415;
+    constexpr int kTabStripH = 28;                        // height of the tab headers themselves
     constexpr int kPageX = kTabX + 8, kPageY = kTabY + 30;    // origin of controls inside the tab
 
     enum ControlId {
@@ -64,6 +65,8 @@ namespace {
     constexpr COLORREF kTextDim    = RGB(160, 160, 168);
     constexpr COLORREF kBorder     = RGB(64, 64, 72);
     constexpr COLORREF kBorderHi   = RGB(96, 96, 108);
+    constexpr COLORREF kTrack      = RGB(58, 58, 66);      // slider trough
+    constexpr COLORREF kTrackFill  = RGB(0, 120, 215);     // slider fill, left of the thumb
 
     HBRUSH g_brWindow = nullptr, g_brPanel = nullptr, g_brHover = nullptr, g_brActive = nullptr,
            g_brDropdown = nullptr, g_brInput = nullptr, g_brAccent = nullptr, g_brBorder = nullptr;
@@ -127,53 +130,288 @@ namespace {
         DwmSetWindowAttribute(window, 33, &corner, sizeof(corner));
     }
 
+    // -----------------------------------------------------------------------
+    // Owner-drawn dark controls (buttons, checkboxes, sliders)
+    // -----------------------------------------------------------------------
+    std::vector<HWND>& CheckControls() { static std::vector<HWND> v; return v; }   // owner-drawn checkboxes
+    std::vector<HWND>& HotControls()  { static std::vector<HWND> v; return v; }    // pointer is over them
+    bool IsHotControl(HWND h) {
+        auto& v = HotControls();
+        return std::find(v.begin(), v.end(), h) != v.end();
+    }
+    void SetHotControl(HWND h, bool hot) {
+        auto& v = HotControls();
+        const bool now = IsHotControl(h);
+        if (hot == now) return;
+        if (hot) v.push_back(h);
+        else v.erase(std::remove(v.begin(), v.end(), h), v.end());
+    }
+    bool IsCheckControl(HWND h) {
+        auto& v = CheckControls();
+        return std::find(v.begin(), v.end(), h) != v.end();
+    }
+
+    void FillRounded(HDC dc, const RECT& r, int radius, COLORREF color) {
+        HRGN rgn = CreateRoundRectRgn(r.left, r.top, r.right + 1, r.bottom + 1, radius, radius);
+        HBRUSH br = CreateSolidBrush(color);
+        const int saved = SaveDC(dc);
+        if (rgn) SelectClipRgn(dc, rgn);
+        FillRect(dc, &r, br);
+        RestoreDC(dc, saved);
+        if (br) DeleteObject(br);
+        if (rgn) DeleteObject(rgn);
+    }
+    void FrameRounded(HDC dc, const RECT& r, int radius, COLORREF color) {
+        HRGN rgn = CreateRoundRectRgn(r.left, r.top, r.right + 1, r.bottom + 1, radius, radius);
+        HBRUSH br = CreateSolidBrush(color);
+        if (rgn) FrameRgn(dc, rgn, br, 1, 1);
+        if (br) DeleteObject(br);
+        if (rgn) DeleteObject(rgn);
+    }
+
+    // Hover tracking for owner-drawn controls: the system does not report ODS_HOTLIGHT for
+    // them, so a subclass flags the window while the pointer is over it and repaints.
+    LRESULT CALLBACK HoverProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam, UINT_PTR sub, DWORD_PTR) {
+        switch (msg) {
+        case WM_MOUSEMOVE:
+            if (!IsHotControl(hwnd)) {
+                TRACKMOUSEEVENT tme{};
+                tme.cbSize = sizeof(tme);
+                tme.dwFlags = TME_LEAVE;
+                tme.hwndTrack = hwnd;
+                TrackMouseEvent(&tme);
+                SetHotControl(hwnd, true);
+                InvalidateRect(hwnd, nullptr, FALSE);
+            }
+            break;
+        case WM_MOUSELEAVE:
+            if (IsHotControl(hwnd)) {
+                SetHotControl(hwnd, false);
+                InvalidateRect(hwnd, nullptr, FALSE);
+            }
+            break;
+        case WM_NCDESTROY:
+            SetHotControl(hwnd, false);
+            CheckControls().erase(std::remove(CheckControls().begin(), CheckControls().end(), hwnd), CheckControls().end());
+            RemoveWindowSubclass(hwnd, HoverProc, sub);
+            break;
+        default:
+            break;
+        }
+        return DefSubclassProc(hwnd, msg, wParam, lParam);
+    }
+
+    // Combo boxes: after the control has drawn itself, the whole field is painted over - dark
+    // background, the current value, the drop-down button with a chevron and a thin border.
+    // Clicking anywhere still opens the list: only the pixels change.
+    LRESULT CALLBACK ComboProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam, UINT_PTR sub, DWORD_PTR) {
+        if (msg == WM_PAINT) {
+            const LRESULT res = DefSubclassProc(hwnd, msg, wParam, lParam);
+            HDC dc = GetDC(hwnd);
+            if (dc) {
+                RECT rc{};
+                GetClientRect(hwnd, &rc);
+                const UINT dpi = GetDpiForWindow(hwnd) ? GetDpiForWindow(hwnd) : 96;
+                auto px = [dpi](int v) { return MulDiv(v, static_cast<int>(dpi), 96); };
+                const int btnW = std::max(px(20), GetSystemMetrics(SM_CXVSCROLL));
+                // the field
+                FillRounded(dc, rc, px(5), kBgPanel);
+                const int sel = static_cast<int>(SendMessageW(hwnd, CB_GETCURSEL, 0, 0));
+                std::wstring text;
+                if (sel >= 0) {
+                    const int len = static_cast<int>(SendMessageW(hwnd, CB_GETLBTEXTLEN, static_cast<WPARAM>(sel), 0));
+                    if (len > 0) {
+                        text.resize(static_cast<size_t>(len) + 1, L'\0');
+                        SendMessageW(hwnd, CB_GETLBTEXT, static_cast<WPARAM>(sel), reinterpret_cast<LPARAM>(text.data()));
+                        text.resize(static_cast<size_t>(len));
+                    }
+                }
+                SetBkMode(dc, TRANSPARENT);
+                SetTextColor(dc, kTextMain);
+                const HFONT font = reinterpret_cast<HFONT>(SendMessageW(hwnd, WM_GETFONT, 0, 0));
+                const HFONT oldFont = static_cast<HFONT>(SelectObject(dc, font ? font : GetStockObject(DEFAULT_GUI_FONT)));
+                RECT tr{ rc.left + px(10), rc.top, rc.right - btnW - px(4), rc.bottom };
+                DrawTextW(dc, text.c_str(), -1, &tr, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
+                SelectObject(dc, oldFont);
+                // the drop-down button
+                RECT btn{ rc.right - btnW, rc.top + px(1), rc.right - px(1), rc.bottom - px(1) };
+                FillRounded(dc, btn, px(5), kBgHover);
+                HBRUSH line = CreateSolidBrush(kBorder);
+                RECT sep{ btn.left, btn.top + px(5), btn.left + 1, btn.bottom - px(5) };
+                FillRect(dc, &sep, line);
+                DeleteObject(line);
+                const int cx = (btn.left + btn.right) / 2;
+                const int cy = (btn.top + btn.bottom) / 2;
+                const int a = px(3), b = px(2);
+                HPEN pen = CreatePen(PS_SOLID, std::max(1, px(1)), kTextDim);
+                const HGDIOBJ oldPen = SelectObject(dc, pen);
+                MoveToEx(dc, cx - a, cy - b, nullptr);
+                LineTo(dc, cx, cy + b);
+                LineTo(dc, cx + a, cy - b);
+                SelectObject(dc, oldPen);
+                DeleteObject(pen);
+                FrameRounded(dc, rc, px(5), kBorder);
+                ReleaseDC(hwnd, dc);
+            }
+            return res;
+        }
+        if (msg == WM_NCDESTROY) RemoveWindowSubclass(hwnd, ComboProc, sub);
+        return DefSubclassProc(hwnd, msg, wParam, lParam);
+    }
+
+    // Turns a standard BUTTON into an owner-drawn one and starts hover tracking.
+    void MakeOwnerDrawn(HWND control, bool checkbox) {
+        if (!control) return;
+        // BM_SETSTYLE is the documented way to change a button's type; the WS_* bits of the
+        // window style (tab stop, visibility) are not part of it and stay untouched.
+        const LONG_PTR bs = GetWindowLongPtrW(control, GWL_STYLE) & 0xFFFFL;
+        SendMessageW(control, BM_SETSTYLE, static_cast<WPARAM>((bs & ~0x0FL) | BS_OWNERDRAW), TRUE);
+        if (checkbox) CheckControls().push_back(control);
+        SetWindowSubclass(control, HoverProc, 2, 0);
+    }
+
+    // The modern look: rounded, flat, accent for the primary action.
+    void DrawModernControl(const DRAWITEMSTRUCT& dis, bool accent) {
+        const HWND h = dis.hwndItem;
+        const UINT dpi = GetDpiForWindow(h) ? GetDpiForWindow(h) : 96;
+        auto px = [dpi](int v) { return MulDiv(v, static_cast<int>(dpi), 96); };
+        HDC dc = dis.hDC;
+        RECT r = dis.rcItem;
+        const bool disabled = (dis.itemState & ODS_DISABLED) != 0;
+        const bool pressed  = (dis.itemState & ODS_SELECTED) != 0;
+        const bool checked  = (dis.itemState & ODS_CHECKED) != 0;
+        const bool hot      = IsHotControl(h);
+        wchar_t text[128] = { 0 };
+        GetWindowTextW(h, text, static_cast<int>(std::size(text)));
+
+        SetBkMode(dc, TRANSPARENT);
+        const HFONT font = reinterpret_cast<HFONT>(SendMessageW(h, WM_GETFONT, 0, 0));
+        const HFONT oldFont = static_cast<HFONT>(SelectObject(dc, font ? font : GetStockObject(DEFAULT_GUI_FONT)));
+
+        if (IsCheckControl(h)) {
+            if (hot && !disabled) {                          // whole row highlights
+                RECT row = r;
+                FillRounded(dc, row, px(6), kBgHover);
+            }
+            const int box = px(18);
+            RECT b{ r.left + px(4), r.top + (r.bottom - r.top - box) / 2, 0, 0 };
+            b.right = b.left + box;
+            b.bottom = b.top + box;
+            if (checked) {
+                FillRounded(dc, b, px(5), disabled ? kBgActive : kBgAccent);
+            } else {
+                FillRounded(dc, b, px(5), kBgInput);
+                FrameRounded(dc, b, px(5), hot ? kBorderHi : kBorder);
+            }
+            if (checked) {                                   // white tick
+                HPEN pen = CreatePen(PS_SOLID, std::max(1, px(2)), RGB(255, 255, 255));
+                const HGDIOBJ oldPen = SelectObject(dc, pen);
+                MoveToEx(dc, b.left + box * 26 / 100, b.top + box * 53 / 100, nullptr);
+                LineTo(dc, b.left + box * 44 / 100, b.top + box * 71 / 100);
+                LineTo(dc, b.left + box * 76 / 100, b.top + box * 31 / 100);
+                SelectObject(dc, oldPen);
+                DeleteObject(pen);
+            }
+            RECT tr{ b.right + px(9), r.top, r.right - px(4), r.bottom };
+            SetTextColor(dc, disabled ? kTextDim : kTextMain);
+            DrawTextW(dc, text, -1, &tr, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
+        } else {
+            COLORREF bg = accent ? (pressed || hot ? kBgAccentHi : kBgAccent)
+                                 : (pressed ? kBgActive : (hot ? kBgHover : kBgPanel));
+            if (disabled) bg = kBgPanel;
+            FillRounded(dc, r, px(6), bg);
+            if (!accent) FrameRounded(dc, r, px(6), hot ? kBorderHi : kBorder);
+            SetTextColor(dc, disabled ? kTextDim : (accent ? RGB(255, 255, 255) : kTextMain));
+            RECT tr = r;
+            tr.left += px(8);
+            tr.right -= px(8);
+            DrawTextW(dc, text, -1, &tr, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
+            if (dis.itemState & ODS_FOCUS) FrameRounded(dc, r, px(6), kBorderHi);   // keyboard focus
+        }
+        SelectObject(dc, oldFont);
+    }
+
+    // Sliders: dark rounded trough, accent fill up to the thumb, light round thumb.
+    // (TBCD_CHANNEL = 1, TBCD_THUMB = 2; the numbers are used because some MinGW headers
+    // do not name them.)
+    void PaintTrackbarPart(HWND tr, NMCUSTOMDRAW* cd) {
+        const UINT dpi = GetDpiForWindow(tr) ? GetDpiForWindow(tr) : 96;
+        auto px = [dpi](int v) { return MulDiv(v, static_cast<int>(dpi), 96); };
+        HDC dc = cd->hdc;
+        const bool disabled = (IsWindowEnabled(tr) == FALSE);
+        RECT thumb{};
+        SendMessageW(tr, TBM_GETTHUMBRECT, 0, reinterpret_cast<LPARAM>(&thumb));
+        if (cd->dwItemSpec == 1) {
+            RECT r = cd->rc;
+            const int h = px(6);
+            const int mid = r.top + (r.bottom - r.top) / 2;
+            RECT track{ r.left, mid - h / 2, r.right, mid + h / 2 };
+            FillRounded(dc, track, h, kTrack);
+            RECT fill{ track.left, track.top, (thumb.left + thumb.right) / 2, track.bottom };
+            if (fill.right > fill.left) FillRounded(dc, fill, h, disabled ? kBgActive : kTrackFill);
+        } else if (cd->dwItemSpec == 2) {
+            HBRUSH br = CreateSolidBrush(disabled ? kBorderHi : RGB(246, 246, 249));
+            HPEN pen = CreatePen(PS_SOLID, 1, kBorder);
+            const HGDIOBJ oldBrush = SelectObject(dc, br);
+            const HGDIOBJ oldPen = SelectObject(dc, pen);
+            Ellipse(dc, thumb.left, thumb.top, thumb.right, thumb.bottom);
+            SelectObject(dc, oldBrush);
+            SelectObject(dc, oldPen);
+            DeleteObject(br);
+            DeleteObject(pen);
+        }
+    }
+
     void DarkMode_EnableApp() {
         DarkMode_Probe();
         if (g_dark.SetPreferredAppMode) g_dark.SetPreferredAppMode(2);   // ForceDark
     }
 
-    // Flat, modern tab strip: dark background, page "card", accent underline under the
-    // selected tab, no classic tab borders.
-    void PaintTabPageCard(HWND tabCtrl, HDC dc, const RECT& control) {
-        FillRect(dc, &control, g_brWindow);
-        RECT page = control;
-        TabCtrl_AdjustRect(tabCtrl, FALSE, &page);          // client rect -> display rect
-        FillRect(dc, &page, g_brPanel);
-        FrameRect(dc, &page, g_brBorder);
-    }
-
-    void PaintTabItem(HWND tabCtrl, HDC dc, int index, const RECT& item, UINT itemState,
-                      HFONT normal, HFONT bold) {
-        const bool selected = (itemState & CDIS_SELECTED) != 0;
-        const bool hot = (itemState & CDIS_HOT) != 0;
+    // Flat, modern tab strip, painted completely by us (the classic control draws nothing):
+    // dark background, the selected tab in the page colour with an accent underline, hover
+    // highlight on the others. The page "card" below is painted by the settings window.
+    void PaintTabStrip(HWND tabCtrl, HDC dc, HFONT normal, HFONT bold) {
+        RECT rc{};
+        GetClientRect(tabCtrl, &rc);
+        FillRect(dc, &rc, g_brWindow);
         const UINT dpi = GetDpiForWindow(tabCtrl) ? GetDpiForWindow(tabCtrl) : 96;
         auto px = [dpi](int v) { return MulDiv(v, static_cast<int>(dpi), 96); };
-        wchar_t text[64] = { 0 };
-        TCITEMW ti{};
-        ti.mask = TCIF_TEXT;
-        ti.pszText = text;
-        ti.cchTextMax = static_cast<int>(std::size(text));
-        if (!TabCtrl_GetItem(tabCtrl, index, &ti)) return;
-
-        RECT r = item;
-        if (selected) {
-            r.bottom += 1;                                   // merge the tab into the page card
-            FillRect(dc, &r, g_brPanel);
-        } else if (hot) {
-            FillRect(dc, &r, g_brHover);
-        }
-        if (selected) {                                      // accent underline
-            RECT u = r;
-            u.top = r.bottom - px(3);
-            FillRect(dc, &u, g_brAccent);
-        }
+        POINT cursor{};
+        GetCursorPos(&cursor);
+        ScreenToClient(tabCtrl, &cursor);
+        const int selected = TabCtrl_GetCurSel(tabCtrl);
+        const int count = TabCtrl_GetItemCount(tabCtrl);
         SetBkMode(dc, TRANSPARENT);
-        const HFONT old = static_cast<HFONT>(SelectObject(dc, selected ? bold : normal));
-        SetTextColor(dc, selected ? kTextMain : kTextDim);
-        RECT tr = r;
-        InflateRect(&tr, -px(8), 0);
-        DrawTextW(dc, text, -1, &tr, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
-        SelectObject(dc, old);
+        for (int i = 0; i < count; ++i) {
+            wchar_t text[64] = { 0 };
+            TCITEMW ti{};
+            ti.mask = TCIF_TEXT;
+            ti.pszText = text;
+            ti.cchTextMax = static_cast<int>(std::size(text));
+            RECT r{};
+            if (!TabCtrl_GetItemRect(tabCtrl, i, &r) || !TabCtrl_GetItem(tabCtrl, i, &ti)) continue;
+            const bool sel = (i == selected);
+            const bool hot = !sel && PtInRect(&r, cursor);
+            if (sel) {
+                RECT b = r;
+                b.bottom = rc.bottom;                        // merges into the page card below
+                FillRect(dc, &b, g_brPanel);
+            } else if (hot) {
+                FillRect(dc, &r, g_brHover);
+            }
+            if (sel) {                                       // accent underline
+                RECT u = r;
+                u.top = r.bottom - px(3);
+                FillRect(dc, &u, g_brAccent);
+            }
+            const HFONT old = static_cast<HFONT>(SelectObject(dc, sel ? bold : normal));
+            SetTextColor(dc, sel ? kTextMain : kTextDim);
+            RECT tr = r;
+            tr.left += px(10);
+            tr.right -= px(10);
+            DrawTextW(dc, text, -1, &tr, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
+            SelectObject(dc, old);
+        }
     }
 
     std::wstring GetWndText(HWND h) {
@@ -338,6 +576,14 @@ namespace {
             SetBkColor(dc, kBgInput);
             return reinterpret_cast<LRESULT>(g_brInput);
         }
+        case WM_DRAWITEM: {
+            const auto* dis = reinterpret_cast<DRAWITEMSTRUCT*>(lParam);
+            if (dis && dis->CtlType == ODT_BUTTON) {
+                DrawModernControl(*dis, dis->CtlID == IDC_E_OK);
+                return TRUE;
+            }
+            break;
+        }
         case WM_DPICHANGED:
             EditItem_Layout(hwnd, HIWORD(wParam), st->font);
             return 0;
@@ -426,9 +672,8 @@ namespace {
             WS_CHILD | WS_VISIBLE, 0, 0, 10, 10, h, reinterpret_cast<HMENU>(IDC_E_HINT), inst, nullptr);
         CreateWindowExW(WS_EX_DLGMODALFRAME, L"BUTTON", L"OK", WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_DEFPUSHBUTTON, 0, 0, 10, 10, h, reinterpret_cast<HMENU>(IDC_E_OK), inst, nullptr);
         CreateWindowExW(0, L"BUTTON", L"Cancel", WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON, 0, 0, 10, 10, h, reinterpret_cast<HMENU>(IDC_E_CANCEL), inst, nullptr);
-        for (int id : { IDC_E_NAME, IDC_E_TARGET, IDC_E_ARGS, IDC_E_DIR, IDC_E_ICON, IDC_E_ICONIDX,
-                        IDC_E_BROWSE_TARGET, IDC_E_BROWSE_ICON, IDC_E_OK, IDC_E_CANCEL }) {
-            DarkMode_Apply(GetDlgItem(h, id));
+        for (int id : { IDC_E_BROWSE_TARGET, IDC_E_BROWSE_ICON, IDC_E_OK, IDC_E_CANCEL }) {
+            MakeOwnerDrawn(GetDlgItem(h, id), false);          // same dark look as the main window
         }
         for (HWND e : st.edits) {
             if (e) SetWindowLongPtrW(e, GWL_EXSTYLE, GetWindowLongPtrW(e, GWL_EXSTYLE) & ~WS_EX_CLIENTEDGE);
@@ -457,6 +702,13 @@ namespace {
         MSG msg;
         while (IsWindow(h) && GetMessageW(&msg, nullptr, 0, 0) > 0) {
             if (msg.message == WM_QUIT) { PostQuitMessage(static_cast<int>(msg.wParam)); break; }
+            // The OK button is owner-drawn, so it is no longer the dialog's default button.
+            if (msg.message == WM_KEYDOWN && msg.wParam == VK_RETURN &&
+                msg.hwnd != GetDlgItem(h, IDC_E_CANCEL)) {
+                PostMessageW(h, WM_COMMAND, MAKEWPARAM(IDC_E_OK, BN_CLICKED),
+                             reinterpret_cast<LPARAM>(GetDlgItem(h, IDC_E_OK)));
+                continue;
+            }
             if (!IsDialogMessageW(h, &msg)) {
                 TranslateMessage(&msg);
                 DispatchMessageW(&msg);
@@ -517,10 +769,16 @@ HWND SettingsWindow::Create(const wchar_t* cls, const wchar_t* text, DWORD style
     if (hwnd) {
         SendMessageW(hwnd, WM_SETFONT, reinterpret_cast<WPARAM>(m_font), TRUE);
         m_controls[static_cast<int>(tab)].push_back(hwnd);
-        // Dark visual style: the checkbox / combo / trackbar / button parts of Explorer's
-        // dark theme (Windows 10 1809+). Labels are painted by WM_CTLCOLORSTATIC instead.
-        if (wcscmp(cls, L"BUTTON") == 0 || wcscmp(cls, L"COMBOBOX") == 0 ||
-            wcscmp(cls, TRACKBAR_CLASSW) == 0) {
+        if (wcscmp(cls, L"BUTTON") == 0) {
+            // Buttons and checkboxes are drawn by us (WM_DRAWITEM): the dark visual-style
+            // parts of Explorer are undocumented and are not present on every build.
+            const LONG_PTR type = GetWindowLongPtrW(hwnd, GWL_STYLE) & 0x0FL;
+            const bool checkbox = (type == BS_AUTOCHECKBOX);
+            if (checkbox || type == BS_PUSHBUTTON || type == BS_DEFPUSHBUTTON) MakeOwnerDrawn(hwnd, checkbox);
+        } else if (wcscmp(cls, L"COMBOBOX") == 0) {
+            DarkMode_Apply(hwnd);          // list part: dark where the OS has it
+            SetWindowSubclass(hwnd, ComboProc, 3, 0);   // field + drop-down button: painted by us
+        } else if (wcscmp(cls, TRACKBAR_CLASSW) == 0) {
             DarkMode_Apply(hwnd);
         }
     }
@@ -617,10 +875,11 @@ void SettingsWindow::CreateControls() {
     };
 
     // ---- common -----------------------------------------------------------
-    m_tabCtrl = Create(WC_TABCONTROLW, L"", WS_TABSTOP | WS_CLIPSIBLINGS, 0, kTabX, kTabY, kTabW, kTabH, IDC_TAB, Tab::General);
+    m_tabCtrl = Create(WC_TABCONTROLW, L"", WS_TABSTOP | WS_CLIPSIBLINGS, 0, kTabX, kTabY, kTabW, kTabStripH, IDC_TAB, Tab::General);
     if (m_tabCtrl) {
         m_controls[static_cast<int>(Tab::General)].pop_back();   // the tab control is not page-specific
         m_commonControls.push_back(m_tabCtrl);
+        SetWindowSubclass(m_tabCtrl, TabStripProc, 1, reinterpret_cast<DWORD_PTR>(this));
     }
     {
         TCITEMW ti{};
@@ -711,7 +970,7 @@ void SettingsWindow::CreateControls() {
 
     // ---- Items --------------------------------------------------------------
     m_listItems = Create(WC_LISTVIEWW, L"", LVS_REPORT | LVS_SINGLESEL | LVS_SHOWSELALWAYS | WS_TABSTOP,
-                         0, X + 5, Y + 5, 577, 264, IDC_LIST_ITEMS, Tab::Items);
+                         0, X + 5, Y + 5, 577, 236, IDC_LIST_ITEMS, Tab::Items);
     ListView_SetExtendedListViewStyle(m_listItems, LVS_EX_FULLROWSELECT | LVS_EX_DOUBLEBUFFER | LVS_EX_LABELTIP);
     ListView_SetBkColor(m_listItems, kBgPanel);
     ListView_SetTextBkColor(m_listItems, kBgPanel);
@@ -725,17 +984,19 @@ void SettingsWindow::CreateControls() {
         col.cx = S(290); col.pszText = const_cast<wchar_t*>(L"Target");    ListView_InsertColumn(m_listItems, 1, &col);
         col.cx = S(100); col.pszText = const_cast<wchar_t*>(L"Type");      ListView_InsertColumn(m_listItems, 2, &col);
     }
-    m_btnAddApp = Btn(L"Add Application...", X + 5, Y + 274, 150, IDC_BTN_ADDAPP, Tab::Items);
-    m_btnAddSys = Btn(L"Add Windows App...", X + 160, Y + 274, 150, IDC_BTN_ADDSYS, Tab::Items);
-    m_btnAddSep = Btn(L"Add Separator", X + 315, Y + 274, 130, IDC_BTN_ADDSEP, Tab::Items);
-    m_btnEdit = Btn(L"Edit...", X + 5, Y + 304, 90, IDC_BTN_EDIT, Tab::Items);
-    m_btnChangeIcon = Btn(L"Change Icon...", X + 100, Y + 304, 130, IDC_BTN_CHANGEICON, Tab::Items);
-    m_btnRemove = Btn(L"Remove", X + 235, Y + 304, 90, IDC_BTN_REMOVE, Tab::Items);
-    m_btnUp = Btn(L"Move Up", X + 390, Y + 304, 90, IDC_BTN_UP, Tab::Items);
-    m_btnDown = Btn(L"Move Down", X + 485, Y + 304, 95, IDC_BTN_DOWN, Tab::Items);
-    m_chkRunningInd = Chk(L"Show a dot under running apps", X + 5, Y + 338, IDC_CHK_RUNNINGIND, Tab::Items);
-    m_chkRunningApps = Chk(L"Show running apps that are not pinned (right of the pinned items)", X + 5, Y + 362, IDC_CHK_RUNNINGAPPS, Tab::Items);
-    m_chkGear = Chk(L"Show the settings (gear) button at the end of the dock", X + 190, Y + 304, IDC_CHK_GEAR, Tab::Items);
+    // Two button rows directly under the list, then one checkbox per row: nothing overlaps
+    // and everything fits inside the page card (kPageY .. kTabY + kTabH).
+    m_btnAddApp = Btn(L"Add Application...", X + 5, Y + 248, 150, IDC_BTN_ADDAPP, Tab::Items);
+    m_btnAddSys = Btn(L"Add Windows App...", X + 160, Y + 248, 150, IDC_BTN_ADDSYS, Tab::Items);
+    m_btnAddSep = Btn(L"Add Separator", X + 315, Y + 248, 130, IDC_BTN_ADDSEP, Tab::Items);
+    m_btnEdit = Btn(L"Edit...", X + 5, Y + 278, 90, IDC_BTN_EDIT, Tab::Items);
+    m_btnChangeIcon = Btn(L"Change Icon...", X + 100, Y + 278, 130, IDC_BTN_CHANGEICON, Tab::Items);
+    m_btnRemove = Btn(L"Remove", X + 235, Y + 278, 90, IDC_BTN_REMOVE, Tab::Items);
+    m_btnUp = Btn(L"Move Up", X + 330, Y + 278, 90, IDC_BTN_UP, Tab::Items);
+    m_btnDown = Btn(L"Move Down", X + 425, Y + 278, 100, IDC_BTN_DOWN, Tab::Items);
+    m_chkRunningInd = Chk(L"Show a dot under running apps", X + 5, Y + 312, IDC_CHK_RUNNINGIND, Tab::Items);
+    m_chkRunningApps = Chk(L"Show running apps that are not pinned (right of the pinned items)", X + 5, Y + 336, IDC_CHK_RUNNINGAPPS, Tab::Items);
+    m_chkGear = Chk(L"Show the settings (gear) button at the end of the dock", X + 5, Y + 360, IDC_CHK_GEAR, Tab::Items);
 }
 
 void SettingsWindow::DestroyControls() {
@@ -1125,6 +1386,35 @@ LRESULT CALLBACK SettingsWindow::WindowProc(HWND hwnd, UINT msg, WPARAM wParam, 
     return DefWindowProcW(hwnd, msg, wParam, lParam);
 }
 
+// The tab control only tells us about clicks, so the hover highlight is driven by its own
+// mouse messages (subclass): repaint the strip when the pointer moves over it or leaves it.
+LRESULT CALLBACK SettingsWindow::TabStripProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam,
+                                              UINT_PTR subclass, DWORD_PTR self) {
+    (void)self;
+    switch (msg) {
+    case WM_MOUSEMOVE: {
+        TRACKMOUSEEVENT tme{};
+        tme.cbSize = sizeof(tme);
+        tme.dwFlags = TME_LEAVE;
+        tme.hwndTrack = hwnd;
+        TrackMouseEvent(&tme);
+        InvalidateRect(hwnd, nullptr, FALSE);
+        break;
+    }
+    case WM_MOUSELEAVE:
+    case WM_LBUTTONDOWN:
+    case WM_LBUTTONUP:
+        InvalidateRect(hwnd, nullptr, FALSE);
+        break;
+    case WM_NCDESTROY:
+        RemoveWindowSubclass(hwnd, TabStripProc, subclass);
+        break;
+    default:
+        break;
+    }
+    return DefSubclassProc(hwnd, msg, wParam, lParam);
+}
+
 LRESULT SettingsWindow::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
     switch (msg) {
     case WM_ERASEBKGND:
@@ -1133,6 +1423,10 @@ LRESULT SettingsWindow::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
         PAINTSTRUCT ps;
         HDC dc = BeginPaint(m_hwnd, &ps);
         FillRect(dc, &ps.rcPaint, g_brWindow);
+        // The page card: the area below the tab strip that every page's controls sit on.
+        RECT card{ S(kTabX), S(kTabY + kTabStripH), S(kTabX + kTabW), S(kTabY + kTabH) };
+        FillRect(dc, &card, g_brPanel);
+        FrameRect(dc, &card, g_brBorder);
         EndPaint(m_hwnd, &ps);
         return 0;
     }
@@ -1170,17 +1464,20 @@ LRESULT SettingsWindow::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
         auto* nmhdr = reinterpret_cast<NMHDR*>(lParam);
         if (nmhdr->idFrom == IDC_TAB && nmhdr->code == NM_CUSTOMDRAW) {
             auto* cd = reinterpret_cast<NMCUSTOMDRAW*>(lParam);
-            switch (cd->dwDrawStage) {
-            case CDDS_PREPAINT:
-                PaintTabPageCard(m_tabCtrl, cd->hdc, cd->rc);
-                return CDRF_NOTIFYITEMDRAW;
-            case CDDS_ITEMPREPAINT:
-                PaintTabItem(m_tabCtrl, cd->hdc, static_cast<int>(cd->dwItemSpec), cd->rc,
-                             cd->uItemState, m_font, m_fontBold);
-                return CDRF_SKIPDEFAULT;
-            default:
-                return CDRF_DODEFAULT;
+            if (cd->dwDrawStage == CDDS_PREPAINT || cd->dwDrawStage == CDDS_PREERASE) {
+                PaintTabStrip(m_tabCtrl, cd->hdc, m_font, m_fontBold);
+                return CDRF_SKIPDEFAULT;                     // not a pixel of the classic look
             }
+            return CDRF_DODEFAULT;
+        }
+        if (nmhdr->code == NM_CUSTOMDRAW && nmhdr->idFrom != IDC_TAB) {   // the sliders
+            auto* cd = reinterpret_cast<NMCUSTOMDRAW*>(lParam);
+            if (cd->dwDrawStage == CDDS_PREPAINT) return CDRF_NOTIFYITEMDRAW;
+            if (cd->dwDrawStage == CDDS_ITEMPREPAINT) {
+                PaintTrackbarPart(nmhdr->hwndFrom, cd);
+                return CDRF_SKIPDEFAULT;
+            }
+            return CDRF_DODEFAULT;
         }
         if (nmhdr->idFrom == IDC_TAB && nmhdr->code == TCN_SELCHANGE) {
             ShowTab(static_cast<Tab>(std::clamp(TabCtrl_GetCurSel(m_tabCtrl), 0, TabCount - 1)));
@@ -1219,6 +1516,20 @@ LRESULT SettingsWindow::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
     case WM_TIMER:
         if (wParam == kTimerLiveSave) { FlushLiveSave(); return 0; }
         break;
+    case WM_DRAWITEM: {
+        const auto* dis = reinterpret_cast<DRAWITEMSTRUCT*>(lParam);
+        if (dis && dis->CtlType == ODT_BUTTON) {
+            DrawModernControl(*dis, dis->CtlID == IDC_BTN_OK);   // "Done" is the primary action
+            return TRUE;
+        }
+        break;
+    }
+    case WM_CTLCOLORLISTBOX: {          // the drop-down list of every combo box
+        HDC dc = reinterpret_cast<HDC>(wParam);
+        SetTextColor(dc, kTextMain);
+        SetBkColor(dc, kBgDropdown);
+        return reinterpret_cast<LRESULT>(g_brDropdown);
+    }
     case WM_COMMAND: {
         const int id = LOWORD(wParam);
         const int code = HIWORD(wParam);
@@ -1231,6 +1542,12 @@ LRESULT SettingsWindow::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
             ~LiveGuard() { if (on && w) w->ApplyLive(); }
         } live{ this, (code == CBN_SELCHANGE) ||
                        (code == BN_CLICKED && IsAutoCheckbox(reinterpret_cast<HWND>(lParam))) };
+        // BS_OWNERDRAW buttons keep the check state but do not toggle it themselves.
+        const HWND ctrl = reinterpret_cast<HWND>(lParam);
+        if (code == BN_CLICKED && IsCheckControl(ctrl)) {
+            SendMessageW(ctrl, BM_SETCHECK, IsChecked(ctrl) ? BST_UNCHECKED : BST_CHECKED, 0);
+            InvalidateRect(ctrl, nullptr, FALSE);
+        }
         if (id == IDC_BTN_OK || id == IDOK) {              // Done: keep what was applied live
             if (SaveToConfig()) Close();
             return 0;

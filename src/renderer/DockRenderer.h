@@ -162,7 +162,6 @@ private:
     void ComputeMetrics(UINT dpi, float availableAlongDips);
     void UpdateLayout();
     void UpdateMagnifyTargets();
-    float MagnifiedPosOf(float p) const;
 
     // Drawing
     D2D1_RECT_F AlongRect(float along, float len, float crossStart, float crossLen) const;
@@ -191,6 +190,9 @@ private:
     std::wstring m_lastError;
     bool m_dark = true;
     bool m_brushesDirty = true;
+    bool m_brushDark = false;
+    bool m_brushBlur = false;
+    float m_brushOpacity = -1.0f;
     bool m_shadowDirty = true;
 
     ConfigManager& m_config;
@@ -206,6 +208,14 @@ private:
     ComPtr<IDXGISwapChain1> m_swapChain;
     // DirectComposition tree for a composition swap chain (raw pointers: dcomp.h is only
     // included by DockRenderer.cpp, so the types cannot be put into ComPtr here).
+    // Layered presentation: the tooltip is painted with GDI into the DIB, because DirectWrite
+    // glyphs do not reach the screen on the drivers that end up on this path at all.
+    void DrawTooltipGdi();
+    RECT m_tipRectPx{};
+    std::wstring m_tipText;
+    HFONT m_tipFont = nullptr;
+    int m_tipLogs = 0;
+
     // Layered presentation (WS_EX_LAYERED + UpdateLayeredWindow)
     Presentation m_presentation = Presentation::SwapChain;
     ComPtr<ID3D11DeviceContext> m_d3dCtx;

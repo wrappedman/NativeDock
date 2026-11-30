@@ -7,6 +7,21 @@
     type="win32"
   />
   <description>NativeDock - Lightweight macOS-style Dock for Windows 11</description>
+  <!-- Common Controls v6: themed controls, and the subclassing API (SetWindowSubclass) that the
+       settings window uses. Without this dependency comctl32 v5.82 is loaded instead: every
+       control looks classic/light and the subclass helpers do not exist at all. -->
+  <dependency>
+    <dependentAssembly>
+      <assemblyIdentity
+        type="win32"
+        name="Microsoft.Windows.Common-Controls"
+        version="6.0.0.0"
+        processorArchitecture="amd64"
+        publicKeyToken="6595b64144ccf1df"
+        language="*"
+      />
+    </dependentAssembly>
+  </dependency>
   <compatibility xmlns="urn:schemas-microsoft-com:compatibility.v1">
     <application>
       <!-- Windows 10 / Windows 11 -->
