@@ -23,7 +23,10 @@ A macOS-style application dock for Windows 10/11 — written in C++17 with Win32
   (tray menu → *Add Windows App*).
 - **Bottom / Left / Right** placement on any monitor, left/center/right alignment, auto-hide with a
   configurable delay, optional taskbar hiding, always-on-top, per-monitor DPI aware (V2).
-- Settings dialog (General / Appearance / Effects / Dock Items), tray icon, single instance,
+- Settings dialog (General / Appearance / Effects / Dock Items) with **live preview**: every toggle,
+  slider, selection and item edit reaches the dock at once (the JSON file is written a moment later,
+  so dragging a slider does not rewrite it on every pixel); *Done* keeps the result, *Cancel* restores
+  the configuration as it was when the window was opened. Tray icon, single instance,
   `TaskbarCreated` handling, UTF-8 configuration at `%LOCALAPPDATA%\NativeDock\config.json`
   (backup copy + automatic recovery), logging to `nativedock.log`.
 

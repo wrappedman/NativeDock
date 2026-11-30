@@ -3,6 +3,7 @@
 #include "settings/SystemApps.h"
 #include "display/DisplayManager.h"
 #include "shortcut/ShortcutManager.h"
+#include "util/Logger.h"
 #include "util/Platform.h"
 #include "util/StringUtils.h"
 
@@ -26,7 +27,7 @@ namespace {
 
     // Client size of the settings window, in DIPs.
     constexpr int kClientW = 620;
-    constexpr int kClientH = 492;
+    constexpr int kClientH = 516;
     constexpr int kTabX = 10, kTabY = 10, kTabW = 600, kTabH = 415;
     constexpr int kPageX = kTabX + 8, kPageY = kTabY + 30;    // origin of controls inside the tab
 
@@ -183,6 +184,31 @@ namespace {
         return s;
     }
     bool IsChecked(HWND h) { return SendMessageW(h, BM_GETCHECK, 0, 0) == BST_CHECKED; }
+    // Fingerprint of the dock item list, used to notice whether an operation on the
+    // "Dock Items" tab really changed something (its dialogs can simply be cancelled).
+    std::wstring ItemsSignature(const std::vector<DockItemConfig>& items) {
+        std::wstring sig;
+        for (const DockItemConfig& it : items) {
+            sig += it.name;           sig += L'\x1';
+            sig += it.targetPath;     sig += L'\x1';
+            sig += it.arguments;      sig += L'\x1';
+            sig += it.workingDir;     sig += L'\x1';
+            sig += it.customIconPath; sig += L'\x1';
+            sig += std::to_wstring(it.iconIndex); sig += L'\x1';
+            sig += it.isSeparator ? L'S' : L'I';
+            sig += L'\x2';
+        }
+        return sig;
+    }
+
+    // Checkboxes are the BUTTON class with an auto-check box type (BS_TYPEMASK = 0x0F).
+    bool IsAutoCheckbox(HWND h) {
+        if (!h) return false;
+        wchar_t cls[16] = { 0 };
+        if (!GetClassNameW(h, cls, 16) || wcscmp(cls, L"Button") != 0) return false;
+        const LONG_PTR type = GetWindowLongPtrW(h, GWL_STYLE) & 0x0FL;
+        return type == BS_AUTOCHECKBOX || type == BS_CHECKBOX || type == BS_AUTO3STATE;
+    }
     void Check(HWND h, bool on) { SendMessageW(h, BM_SETCHECK, on ? BST_CHECKED : BST_UNCHECKED, 0); }
     int  ComboSel(HWND h) { return static_cast<int>(SendMessageW(h, CB_GETCURSEL, 0, 0)); }
     void ComboSel(HWND h, int i) { SendMessageW(h, CB_SETCURSEL, static_cast<WPARAM>(i), 0); }
@@ -453,7 +479,11 @@ SettingsWindow::~SettingsWindow() {
 }
 
 void SettingsWindow::Close() {
-    if (m_hwnd && IsWindow(m_hwnd)) DestroyWindow(m_hwnd);   // destroys every child control
+    if (m_hwnd && IsWindow(m_hwnd)) {
+        KillTimer(m_hwnd, static_cast<UINT_PTR>(kTimerLiveSave));
+        if (m_savePending) { m_savePending = false; m_config.Save(); }
+        DestroyWindow(m_hwnd);                             // destroys every child control
+    }
     m_hwnd = nullptr;
     for (auto& v : m_controls) v.clear();
     m_commonControls.clear();
@@ -552,6 +582,7 @@ void SettingsWindow::Show(HWND parent, int selectItemIndex) {
     DarkMode_Window(m_hwnd);   // dark title bar + dark non-client area
 
     m_items = m_config.Items();
+    TakeSnapshot();                     // Cancel restores this state
     CreateControls();
     LoadFromConfig();
     ShowTab(m_tab);
@@ -602,12 +633,13 @@ void SettingsWindow::CreateControls() {
     }
     m_btnBackup = Btn(L"Backup Config...", 10, kClientH - 58, 120, IDC_BTN_BACKUP, Tab::General);
     m_btnReset  = Btn(L"Reset to Defaults", 138, kClientH - 58, 130, IDC_BTN_RESET, Tab::General);
-    m_btnOk     = Btn(L"OK", kClientW - 10 - 3 * 88 - 2 * 8, kClientH - 58, 88, IDC_BTN_OK, Tab::General);
     m_btnCancel = Btn(L"Cancel", kClientW - 10 - 2 * 88 - 8, kClientH - 58, 88, IDC_BTN_CANCEL, Tab::General);
-    m_btnApply  = Btn(L"Apply", kClientW - 10 - 88, kClientH - 58, 88, IDC_BTN_APPLY, Tab::General);
+    m_btnOk     = Btn(L"Done", kClientW - 10 - 88, kClientH - 58, 88, IDC_BTN_OK, Tab::General);
     m_lblPath   = L(L"", 10, kClientH - 28, 600, 20, Tab::General);
+    m_lblHint   = L(L"Changes are applied to the dock immediately - Cancel undoes all of them.",
+                    10, kClientH - 84, 600, 20, Tab::General);
     // the common controls must stay visible on every tab → move them out of the General list
-    HWND common[] = { m_btnBackup, m_btnReset, m_btnOk, m_btnCancel, m_btnApply, m_lblPath };
+    HWND common[] = { m_btnBackup, m_btnReset, m_btnOk, m_btnCancel, m_lblPath, m_lblHint };
     for (HWND c : common) {
         if (!c) continue;
         auto& v = m_controls[static_cast<int>(Tab::General)];
@@ -788,6 +820,7 @@ void SettingsWindow::UpdateItemsButtons() {
 void SettingsWindow::ConfigReloaded() {
     m_items = m_config.Items();
     if (m_hwnd) LoadFromConfig();
+    TakeSnapshot();                     // whatever is on disk now is the new baseline
 }
 
 bool SettingsWindow::PreTranslateMessage(LPMSG msg) {
@@ -859,7 +892,7 @@ void SettingsWindow::LoadFromConfig() {
     RefreshItemsList();
 }
 
-bool SettingsWindow::SaveToConfig() {
+void SettingsWindow::ReadUiIntoConfig() {
     DockSettings& s = m_config.Settings();
     const bool startup = IsChecked(m_chkStartup);
     if (startup != Platform::GetStartWithWindows()) Platform::SetStartWithWindows(startup);
@@ -891,9 +924,58 @@ bool SettingsWindow::SaveToConfig() {
     s.showSettingsButton = IsChecked(m_chkGear);
 
     m_config.Items() = m_items;
+}
+
+bool SettingsWindow::SaveToConfig() {
+    ReadUiIntoConfig();
+    m_savePending = false;
+    if (m_hwnd) KillTimer(m_hwnd, kTimerLiveSave);
     const bool ok = m_config.Save();
     if (m_onApply) m_onApply();
     return ok;
+}
+
+// Live preview: the dock re-reads the configuration immediately, the file is written a
+// moment later, so that dragging a slider does not rewrite config.json on every pixel.
+void SettingsWindow::ApplyLive() {
+    ReadUiIntoConfig();
+    m_liveDirty = true;
+    if (m_onApply) m_onApply();
+    ScheduleLiveSave();
+}
+
+void SettingsWindow::ScheduleLiveSave() {
+    if (!m_hwnd) return;
+    m_savePending = true;
+    SetTimer(m_hwnd, static_cast<UINT_PTR>(kTimerLiveSave), 600, nullptr);   // restarts the delay
+}
+
+void SettingsWindow::FlushLiveSave() {
+    if (!m_hwnd) { m_savePending = false; return; }
+    KillTimer(m_hwnd, static_cast<UINT_PTR>(kTimerLiveSave));
+    if (!m_savePending) return;
+    m_savePending = false;
+    if (!m_config.Save()) ND_LOGW(L"live save of the configuration failed");
+}
+
+void SettingsWindow::TakeSnapshot() {
+    m_snapshotSettings = m_config.Settings();
+    m_snapshotItems = m_config.Items();
+    m_snapshotStartWithWindows = Platform::GetStartWithWindows();
+    m_liveDirty = false;
+}
+
+void SettingsWindow::RevertToSnapshot() {
+    KillTimer(m_hwnd, static_cast<UINT_PTR>(kTimerLiveSave));
+    m_savePending = false;
+    m_config.Settings() = m_snapshotSettings;
+    m_config.Items() = m_snapshotItems;
+    if (Platform::GetStartWithWindows() != m_snapshotStartWithWindows) {
+        Platform::SetStartWithWindows(m_snapshotStartWithWindows);
+    }
+    m_config.Save();
+    if (m_onApply) m_onApply();
+    m_liveDirty = false;
 }
 
 // ---------------------------------------------------------------------------
@@ -901,6 +983,7 @@ bool SettingsWindow::SaveToConfig() {
 // ---------------------------------------------------------------------------
 void SettingsWindow::OnItemsCommand(int id) {
     const int sel = Selected_itemIndex();
+    const std::wstring before = ItemsSignature(m_items);
     switch (id) {
     case IDC_BTN_ADDAPP:   AddApplicationDialog(); break;
     case IDC_BTN_ADDSYS:   AddWindowsAppMenu(); break;
@@ -919,6 +1002,7 @@ void SettingsWindow::OnItemsCommand(int id) {
     default: break;
     }
     UpdateItemsButtons();
+    if (ItemsSignature(m_items) != before) ApplyLive();   // the dock follows the list at once
 }
 
 void SettingsWindow::EditItemDialog(size_t index) {
@@ -927,6 +1011,7 @@ void SettingsWindow::EditItemDialog(size_t index) {
         m_items[index] = copy;
         RefreshItemsList();
         ListView_SetItemState(m_listItems, static_cast<int>(index), LVIS_SELECTED, LVIS_SELECTED);
+        ApplyLive();
     }
 }
 
@@ -1020,6 +1105,7 @@ void SettingsWindow::DoReset() {
     m_config.ResetToDefaults(r == IDYES);
     m_items = m_config.Items();
     LoadFromConfig();
+    ApplyLive();
 }
 
 // ---------------------------------------------------------------------------
@@ -1056,8 +1142,9 @@ LRESULT SettingsWindow::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
         SetTextColor(dc, kTextMain);
         // labels inside the tab page sit on the card, the path label under it on the window
         const HWND ctrl = reinterpret_cast<HWND>(lParam);
-        SetTextColor(dc, ctrl == m_lblPath ? kTextDim : kTextMain);
-        return reinterpret_cast<LRESULT>(ctrl == m_lblPath ? g_brWindow : g_brPanel);
+        const bool dim = (ctrl == m_lblPath || ctrl == m_lblHint);
+        SetTextColor(dc, dim ? kTextDim : kTextMain);
+        return reinterpret_cast<LRESULT>(dim ? g_brWindow : g_brPanel);
     }
     case WM_CTLCOLOREDIT: {
         HDC dc = reinterpret_cast<HDC>(wParam);
@@ -1126,17 +1213,33 @@ LRESULT SettingsWindow::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
             swprintf(buf, 32, L"%.1f icons", TrackPos(m_trRange) / 10.0);
             SetWndText(m_lblRange, buf);
         }
+        ApplyLive();                     // the slider moves the dock with it
         return 0;
     }
+    case WM_TIMER:
+        if (wParam == kTimerLiveSave) { FlushLiveSave(); return 0; }
+        break;
     case WM_COMMAND: {
         const int id = LOWORD(wParam);
         const int code = HIWORD(wParam);
-        if (id == IDC_BTN_OK) {
+        // Live preview: a toggle or a selection is pushed to the dock as soon as the
+        // control-specific handling below has run (so the alignment list is already
+        // relabelled, the auto-hide slider already enabled, ...), on every return path.
+        struct LiveGuard {
+            SettingsWindow* w;
+            bool on;
+            ~LiveGuard() { if (on && w) w->ApplyLive(); }
+        } live{ this, (code == CBN_SELCHANGE) ||
+                       (code == BN_CLICKED && IsAutoCheckbox(reinterpret_cast<HWND>(lParam))) };
+        if (id == IDC_BTN_OK || id == IDOK) {              // Done: keep what was applied live
             if (SaveToConfig()) Close();
             return 0;
         }
-        if (id == IDC_BTN_APPLY) { SaveToConfig(); return 0; }
-        if (id == IDC_BTN_CANCEL || id == IDCANCEL) { Close(); return 0; }
+        if (id == IDC_BTN_CANCEL || id == IDCANCEL) {      // undo every live change, then close
+            if (m_liveDirty) RevertToSnapshot();
+            Close();
+            return 0;
+        }
         if (id == IDC_BTN_BACKUP) { DoBackup(); return 0; }
         if (id == IDC_BTN_RESET) { DoReset(); return 0; }
         if (id >= IDC_SYSAPP_FIRST && id < IDC_SYSAPP_FIRST + static_cast<int>(SystemAppCount())) {
@@ -1149,6 +1252,7 @@ LRESULT SettingsWindow::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
                 m_items.insert(m_items.begin() + at, std::move(item));
                 RefreshItemsList();
                 ListView_SetItemState(m_listItems, at, LVIS_SELECTED, LVIS_SELECTED);
+                ApplyLive();
             } else {
                 MessageBoxW(m_hwnd, (std::wstring(apps[idx].name) + L" is not available on this system.").c_str(),
                             L"NativeDock", MB_OK | MB_ICONINFORMATION);

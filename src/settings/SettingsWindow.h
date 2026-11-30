@@ -9,8 +9,10 @@
 namespace NativeDock {
 
 // Tabbed, DPI-aware settings dialog (General / Appearance / Effects / Dock Items).
-// Edits are kept in local copies; OK/Apply write them back to ConfigManager and
-// invoke the apply callback (the dock re-reads the configuration immediately).
+// Every edit is applied to the dock *live*: toggles, sliders, selections and item changes
+// are written to ConfigManager and handed to the apply callback at once, while the JSON
+// file follows a moment later (debounced) so dragging a slider does not hammer the disk.
+// Cancel restores the configuration as it was when the window was opened.
 class SettingsWindow {
 public:
     using ApplyCallback = std::function<void()>;
@@ -41,7 +43,13 @@ private:
     void ShowTab(Tab tab);
 
     void LoadFromConfig();
-    bool SaveToConfig();
+    bool SaveToConfig();                               // UI -> config + file + dock
+    void ReadUiIntoConfig();                           // UI -> config only
+    void ApplyLive();                                  // UI -> config + dock now, file a moment later
+    void ScheduleLiveSave();
+    void FlushLiveSave();                              // writes the file if a live change is pending
+    void TakeSnapshot();                               // remember the config for Cancel
+    void RevertToSnapshot();
 
     void RefreshMonitorList();
     void RefreshItemsList();
@@ -94,7 +102,15 @@ private:
     HWND m_chkRunningInd = nullptr, m_chkRunningApps = nullptr, m_chkGear = nullptr;
     // common
     HWND m_tabCtrl = nullptr, m_lblPath = nullptr;
-    HWND m_btnBackup = nullptr, m_btnReset = nullptr, m_btnOk = nullptr, m_btnCancel = nullptr, m_btnApply = nullptr;
+    HWND m_btnBackup = nullptr, m_btnReset = nullptr, m_btnOk = nullptr, m_btnCancel = nullptr;
+    HWND m_lblHint = nullptr;
+
+    static constexpr UINT_PTR kTimerLiveSave = 1;      // debounce for the file write
+    bool m_liveDirty = false;                          // a live change was applied since the snapshot
+    bool m_savePending = false;                        // a debounced file write is scheduled
+    DockSettings m_snapshotSettings;
+    std::vector<DockItemConfig> m_snapshotItems;
+    bool m_snapshotStartWithWindows = false;          // lives in the registry, not only in the JSON
 };
 
 } // namespace NativeDock
