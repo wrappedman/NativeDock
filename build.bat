@@ -89,9 +89,17 @@ echo [2/2] Compiling NativeDock.exe (C++17, x64)...
     "%ROOT_DIR%src\app\ApplicationCore.cpp" ^
     "%ROOT_DIR%src\window\DockWindow.cpp" ^
     "%ROOT_DIR%src\renderer\DockRenderer.cpp" ^
+    "%ROOT_DIR%src\config\ConfigManager.cpp" ^
+    "%ROOT_DIR%src\shortcut\ShortcutManager.cpp" ^
+    "%ROOT_DIR%src\icons\IconManager.cpp" ^
+    "%ROOT_DIR%src\animation\AnimationEngine.cpp" ^
+    "%ROOT_DIR%src\process\ProcessMonitor.cpp" ^
+    "%ROOT_DIR%src\display\DisplayManager.cpp" ^
+    "%ROOT_DIR%src\tray\TrayManager.cpp" ^
+    "%ROOT_DIR%src\settings\SettingsWindow.cpp" ^
     "%BUILD_DIR%\app.res" ^
     -o "%OUT_DIR%\NativeDock.exe" ^
-    -ld2d1 -ldwrite -ldwmapi -luser32 -lole32 -luuid
+    -ld2d1 -ldwrite -ldwmapi -luser32 -lole32 -luuid -lshell32 -lshcore -lcomdlg32 -lwindowscodecs -ladvapi32
 
 if %ERRORLEVEL% NEQ 0 (
     echo [ERROR] Compilation failed.
