@@ -3,7 +3,7 @@ project(NativeDock VERSION 1.0.0 LANGUAGES CXX)
 
 # NativeDock is a Windows-only desktop application (Win32 + Direct2D/DirectWrite/WIC/D3D11).
 # The platform-independent unit tests can be built on any host with -DNATIVEDOCK_BUILD_TESTS=ON.
-option(NATIVEDOCK_BUILD_TESTS "Build the unit tests (test_json)" OFF)
+option(NATIVEDOCK_BUILD_TESTS "Build the unit and Windows UI tests" OFF)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -96,6 +96,10 @@ if(NATIVEDOCK_BUILD_TESTS)
     target_include_directories(test_placement PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
     target_compile_features(test_placement PRIVATE cxx_std_17)
     add_test(NAME test_placement COMMAND test_placement)
+    add_executable(test_dock_length tests/test_dock_length.cpp)
+    target_include_directories(test_dock_length PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+    target_compile_features(test_dock_length PRIVATE cxx_std_17)
+    add_test(NAME test_dock_length COMMAND test_dock_length)
     if(WIN32)
         set(TEST_SETTINGS_SOURCES ${NATIVEDOCK_SOURCES})
         list(FILTER TEST_SETTINGS_SOURCES EXCLUDE REGEX "/src/main\\.cpp$")

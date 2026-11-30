@@ -92,6 +92,7 @@ private:
     HWND m_trRadius = nullptr, m_lblRadius = nullptr;
     HWND m_trOpacity = nullptr, m_lblOpacity = nullptr;
     HWND m_chkBlur = nullptr, m_chkIconShadows = nullptr;
+    HWND m_cmbDockLengthMode = nullptr, m_trDockLength = nullptr, m_lblDockLength = nullptr;
     // Effects
     HWND m_chkMagnify = nullptr, m_trMaxMag = nullptr, m_lblMaxMag = nullptr;
     HWND m_trRange = nullptr, m_lblRange = nullptr;

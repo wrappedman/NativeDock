@@ -1,5 +1,6 @@
 #include "common/WinCompat.h"
 #include "renderer/DockRenderer.h"
+#include "renderer/DockLength.h"
 #include "process/ProcessMonitor.h"
 #include "shortcut/ShortcutManager.h"
 #include "util/StringUtils.h"
@@ -698,9 +699,8 @@ void DockRenderer::EnsurePillGeometry(const D2D1_RECT_F& pill, float radius) {
 }
 
 void DockRenderer::EnsureShadowBitmap(const D2D1_RECT_F& pill, float radius) {
-    // The shadow is rendered once for the *base* pill shape (stable) and stretched onto the
-    // live pill while it breathes during magnification.
-    const float bw = m_m.content + 2 * m_m.pad, bh = m_m.pillCross;
+    // Render and cache the shadow for the fixed background, including any manual length.
+    const float bw = m_m.pillInner + 2 * m_m.pad, bh = m_m.pillCross;
     if (m_shadowBitmap && !m_shadowDirty && std::fabs(m_shadowRect.right - m_shadowRect.left - bw) < 0.5f &&
         std::fabs(m_shadowRect.bottom - m_shadowRect.top - bh) < 0.5f && m_shadowRadius == radius) {
         return;
@@ -788,18 +788,17 @@ void DockRenderer::ComputeMetrics(UINT dpi, float availableAlongDips) {
         if (i + 1 < n) content += m.spacing;
     }
 
-    float inner = std::max(content, s.minDockLength);
-    m.fit = 1.0f;
-    if (availableAlongDips > 0.0f && content > 0.0f && inner + 2 * m.pad > availableAlongDips) {
-        m.fit = std::max(0.30f, (availableAlongDips - 2 * m.pad) / content);
-        m.iconSize *= m.fit;
-        m.spacing *= m.fit;
-        m.sepW *= m.fit;
-        content *= m.fit;
-        inner = content;   // when overflowing, minDockLength cannot be honoured
-    }
+    const DockLengthResult length = ComputeDockLength(content, m.pad, s.dockLengthAuto,
+                                                       s.dockLength, availableAlongDips);
+    const float inner = length.inner;
+    m.fit = length.fit;
+    m.iconSize *= m.fit;
+    m.spacing *= m.fit;
+    m.sepW *= m.fit;
+    content *= m.fit;
 
     m.content = content;
+    m.pillInner = inner;
     m.maxOverflow = m.iconSize * (m.maxMag - 1.0f);
     m.magnifyExtra = m.magnify ? m.maxOverflow * (2.0f * m.range + 1.0f) : 0.0f;
     m.areaLen = inner + m.magnifyExtra;
@@ -970,10 +969,11 @@ D2D1_POINT_2F DockRenderer::AlongPoint(float alongWin, float cross) const {
 }
 
 DockPlacementPx DockRenderer::GetDesiredSize(UINT dpi, int availableAlongPx) {
-    ComputeMetrics(dpi, Dip(availableAlongPx, dpi));
+    m_availableAlongDips = Dip(availableAlongPx, dpi);
+    ComputeMetrics(dpi, m_availableAlongDips);
     DockPlacementPx p;
-    const float alongStart = kShadow + m_m.baseStart - m_m.pad;
-    const float alongEnd = kShadow + m_m.baseStart + m_m.content + m_m.pad;
+    const float alongStart = kShadow + (m_m.areaLen - m_m.pillInner) * 0.5f - m_m.pad;
+    const float alongEnd = alongStart + m_m.pillInner + 2 * m_m.pad;
     if (!m_m.vertical) {
         p.width = Px(m_m.alongLen, dpi);
         p.height = Px(m_m.windowCross, dpi);
@@ -1039,7 +1039,7 @@ int DockRenderer::HoverEntry(float xPx, float yPx) {
         const float d = std::fabs(along - (a + m_layout[i].len * 0.5f));
         if (d < bestDist) { bestDist = d; best = i; }
     }
-    return best;
+    return bestDist <= (m_m.iconSize + m_m.spacing) * 0.75f ? best : -1;
 }
 
 bool DockRenderer::IsInsidePill(float xPx, float yPx) {
@@ -1049,8 +1049,8 @@ bool DockRenderer::IsInsidePill(float xPx, float yPx) {
     const float cross = CrossFromPoint(xPx, yPx);
     if (cross < m_m.crossStart || cross > m_m.crossStart + m_m.pillCross) return false;
     // Match the fixed painted background. Magnified icons outside it are hit-tested separately.
-    return along >= m_m.baseStart - m_m.pad &&
-           along <= m_m.baseStart + m_m.content + m_m.pad;
+    const float start = (m_m.areaLen - m_m.pillInner) * 0.5f - m_m.pad;
+    return along >= start && along <= start + m_m.pillInner + 2 * m_m.pad;
 }
 
 int DockRenderer::InsertIndexForAlong(float alongDips, int excludeEntry) {
@@ -1158,8 +1158,9 @@ void DockRenderer::Render() {
         return;
     }
 
-    const float availAlong = Dip(m_m.vertical ? m_height : m_width, m_dpi) - 2 * kShadow;
-    ComputeMetrics(m_dpi, availAlong);
+    // Use the same monitor limit as placement. The window also includes transparent
+    // magnification margins, so its size is not a valid screen-availability limit.
+    ComputeMetrics(m_dpi, m_availableAlongDips);
     UpdateLayout();
     EnsureBrushes();
     EnsureTextFormats();
@@ -1169,8 +1170,8 @@ void DockRenderer::Render() {
 
     // The background stays fixed at the unscaled layout, independently of the animated icons.
     // Its size and position must not follow the magnification wave or its easing frames.
-    const float alongStart = kShadow + m_m.baseStart - m_m.pad;
-    const float alongEnd = kShadow + m_m.baseStart + m_m.content + m_m.pad;
+    const float alongStart = kShadow + (m_m.areaLen - m_m.pillInner) * 0.5f - m_m.pad;
+    const float alongEnd = alongStart + m_m.pillInner + 2 * m_m.pad;
     const D2D1_RECT_F pill = AlongRect(alongStart, alongEnd - alongStart, m_m.crossStart, m_m.pillCross);
     const float radius = std::max(0.0f, std::min({ m_m.radius, m_m.pillCross * 0.5f, (alongEnd - alongStart) * 0.5f }));
 
@@ -1188,8 +1189,8 @@ void DockRenderer::Render() {
     // The drop shadow is a bitmap rendered into off-screen targets. That must happen *before*
     // BeginDraw: switching targets / nesting BeginDraw inside an active draw block is invalid.
     {
-        const float baseStart = kShadow + m_m.baseStart - m_m.pad;
-        const float baseEnd = kShadow + m_m.baseStart + m_m.content + m_m.pad;
+        const float baseStart = alongStart;
+        const float baseEnd = alongEnd;
         const D2D1_RECT_F basePill = AlongRect(baseStart, baseEnd - baseStart, m_m.crossStart, m_m.pillCross);
         const float baseRadius = std::max(0.0f, std::min({ m_m.radius, m_m.pillCross * 0.5f, (baseEnd - baseStart) * 0.5f }));
         EnsureShadowBitmap(basePill, baseRadius);

@@ -118,7 +118,8 @@ private:
         float maxOverflow = 0;     // how far icons may grow across the axis
         float magnifyExtra = 0;    // extra along length reserved for magnification
         float areaLen = 0;         // inner area length (between side margins)
-        float content = 0;         // unscaled content length
+        float content = 0;         // fitted, un-magnified content length
+        float pillInner = 0;       // background length between its padding margins
         float baseStart = 0;       // along-offset where the unscaled content begins
         float pillCross = 0;       // pill thickness across the axis
         float crossStart = 0;      // pill start across the axis (window-relative)
@@ -250,6 +251,7 @@ private:
     ComPtr<ID2D1Bitmap1> m_target;
     ComPtr<ID2D1PathGeometry> m_pillGeo;
     ComPtr<ID2D1Bitmap1> m_shadowBitmap;
+    float m_availableAlongDips = 0.0f; // monitor work-area limit, not the padded window size
     RECT m_livePill{};      // pill rect of the last frame, client pixels
     int  m_livePillRadiusPx = 0;
 

@@ -41,6 +41,7 @@ namespace {
         IDC_BTN_ADDSEP, IDC_BTN_EDIT, IDC_BTN_CHANGEICON, IDC_BTN_REMOVE, IDC_BTN_UP, IDC_BTN_DOWN,
         IDC_CHK_RUNNINGIND, IDC_CHK_RUNNINGAPPS, IDC_CHK_GEAR, IDC_TAB, IDC_BTN_BACKUP,
         IDC_BTN_RESET, IDC_BTN_OK, IDC_BTN_CANCEL, IDC_BTN_APPLY, IDC_LBL_PATH,
+        IDC_CMB_DOCK_LENGTH_MODE, IDC_TR_DOCK_LENGTH,
         IDC_SYSAPP_FIRST = 5000
     };
 
@@ -974,6 +975,15 @@ void SettingsWindow::CreateControls() {
     m_lblOpacity = L(L"", X + 390, Y + 142, 90, 28, Tab::Appearance);
     m_chkBlur = Chk(L"Frosted glass background (blurs what is behind the dock - DWM)", X + 5, Y + 182, IDC_CHK_BLUR, Tab::Appearance);
     m_chkIconShadows = Chk(L"Draw a soft shadow under each icon", X + 5, Y + 206, IDC_CHK_ICONSHADOWS, Tab::Appearance);
+    L(L"Dock length:", X + 5, Y + 244, 130, 22, Tab::Appearance);
+    m_cmbDockLengthMode = Cmb(X + 140, Y + 242, IDC_CMB_DOCK_LENGTH_MODE, Tab::Appearance);
+    ComboAdd(m_cmbDockLengthMode, L"Automatic (fit items)");
+    ComboAdd(m_cmbDockLengthMode, L"Manual");
+    L(L"Manual length:", X + 5, Y + 278, 130, 22, Tab::Appearance);
+    m_trDockLength = Track(X + 140, Y + 274, IDC_TR_DOCK_LENGTH, Tab::Appearance);
+    TrackRange(m_trDockLength, 10, 400); // 100 to 4000 DIPs, in steps of 10
+    m_lblDockLength = L(L"", X + 390, Y + 274, 130, 28, Tab::Appearance);
+    L(L"Limited to the screen; icons shrink if they do not fit.", X + 5, Y + 310, 570, 22, Tab::Appearance);
 
     // ---- Effects ------------------------------------------------------------
     m_chkMagnify = Chk(L"Magnify icons near the pointer (macOS style)", X + 5, Y + 8, IDC_CHK_MAGNIFY, Tab::Effects);
@@ -1161,6 +1171,11 @@ void SettingsWindow::LoadFromConfig() {
     SetWndText(m_lblOpacity, LabelInt(static_cast<int>(std::lround(s.backgroundOpacity * 100.0f)), L" %"));
     Check(m_chkBlur, s.backgroundBlur);
     Check(m_chkIconShadows, s.iconShadows);
+    ComboSel(m_cmbDockLengthMode, s.dockLengthAuto ? 0 : 1);
+    TrackPos(m_trDockLength, static_cast<int>(std::lround(s.dockLength / 10.0f)));
+    SetWndText(m_lblDockLength, LabelInt(TrackPos(m_trDockLength) * 10, L" DIP"));
+    EnableWindow(m_trDockLength, !s.dockLengthAuto);
+    EnableWindow(m_lblDockLength, !s.dockLengthAuto);
 
     Check(m_chkMagnify, s.enableMagnification);
     TrackPos(m_trMaxMag, static_cast<int>(std::lround(s.maxMagnification * 100.0f)));
@@ -1202,6 +1217,9 @@ void SettingsWindow::ReadUiIntoConfig() {
     s.backgroundOpacity = TrackPos(m_trOpacity) / 100.0f;
     s.backgroundBlur = IsChecked(m_chkBlur);
     s.iconShadows = IsChecked(m_chkIconShadows);
+    const int lengthMode = ComboSel(m_cmbDockLengthMode);
+    if (lengthMode >= 0 && lengthMode <= 1) s.dockLengthAuto = lengthMode == 0;
+    s.dockLength = static_cast<float>(TrackPos(m_trDockLength) * 10);
 
     s.enableMagnification = IsChecked(m_chkMagnify);
     s.maxMagnification = TrackPos(m_trMaxMag) / 100.0f;
@@ -1517,7 +1535,8 @@ LRESULT SettingsWindow::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
             (nmhdr->hwndFrom == m_trMargin || nmhdr->hwndFrom == m_trHideDelay ||
              nmhdr->hwndFrom == m_trIconSize || nmhdr->hwndFrom == m_trSpacing ||
              nmhdr->hwndFrom == m_trRadius || nmhdr->hwndFrom == m_trOpacity ||
-             nmhdr->hwndFrom == m_trMaxMag || nmhdr->hwndFrom == m_trRange)) {
+             nmhdr->hwndFrom == m_trMaxMag || nmhdr->hwndFrom == m_trRange ||
+             nmhdr->hwndFrom == m_trDockLength)) {
             auto* cd = reinterpret_cast<NMCUSTOMDRAW*>(lParam);
             if (cd->dwDrawStage == CDDS_PREPAINT) return CDRF_NOTIFYITEMDRAW;
             if (cd->dwDrawStage == CDDS_ITEMPREPAINT) {
@@ -1552,6 +1571,7 @@ LRESULT SettingsWindow::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
         upd(m_trRadius, m_lblRadius, L" px");
         upd(m_trOpacity, m_lblOpacity, L" %");
         upd(m_trMaxMag, m_lblMaxMag, L" %");
+        upd(m_trDockLength, m_lblDockLength, L" DIP", 10);
         if (tr == m_trRange) {
             wchar_t buf[32];
             swprintf(buf, 32, L"%.1f icons", TrackPos(m_trRange) / 10.0);
@@ -1594,7 +1614,8 @@ LRESULT SettingsWindow::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
                        (reinterpret_cast<HWND>(lParam) == m_cmbMonitor ||
                         reinterpret_cast<HWND>(lParam) == m_cmbPosition ||
                         reinterpret_cast<HWND>(lParam) == m_cmbAlignment ||
-                        reinterpret_cast<HWND>(lParam) == m_cmbTheme)) ||
+                        reinterpret_cast<HWND>(lParam) == m_cmbTheme ||
+                        reinterpret_cast<HWND>(lParam) == m_cmbDockLengthMode)) ||
                        (code == BN_CLICKED && IsAutoCheckbox(reinterpret_cast<HWND>(lParam))) };
         // Owner-drawn checkboxes store and toggle their own state.
         const HWND ctrl = reinterpret_cast<HWND>(lParam);
@@ -1633,6 +1654,12 @@ LRESULT SettingsWindow::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
             const bool on = IsChecked(m_chkAutoHide);
             EnableWindow(m_trHideDelay, on);
             EnableWindow(m_lblHideDelay, on);
+            return 0;
+        }
+        if (id == IDC_CMB_DOCK_LENGTH_MODE && code == CBN_SELCHANGE) {
+            const bool manual = ComboSel(m_cmbDockLengthMode) == 1;
+            EnableWindow(m_trDockLength, manual);
+            EnableWindow(m_lblDockLength, manual);
             return 0;
         }
         if (id == IDC_CMB_POSITION && code == CBN_SELCHANGE) {

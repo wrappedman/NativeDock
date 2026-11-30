@@ -26,6 +26,9 @@ A macOS-style application dock for Windows 10/11 — written in C++17 with Win32
   clicking it opens the Windows Clock app). Add it like any other Windows item.
 - **Bottom / Left / Right** placement on any monitor, left/center/right alignment, auto-hide with a
   configurable delay, optional taskbar hiding, always-on-top, per-monitor DPI aware (V2).
+- **Dock length** (Appearance): automatic fits the items; manual sets the pill length from 100
+  to 4000 device-independent pixels. The visible length is capped to the selected monitor's work
+  area and, if necessary, the items scale down to fit. The setting applies live and is saved.
 - Settings dialog (General / Appearance / Effects / Dock Items) with **live preview**: every toggle,
   slider, selection and item edit reaches the dock at once (the JSON file is written a moment later,
   so dragging a slider does not rewrite it on every pixel); *Done* keeps the result, *Cancel* restores

@@ -43,7 +43,9 @@ struct DockSettings {
     float cornerRadius = 24.0f;
     float iconSize = 52.0f;
     float iconSpacing = 12.0f;
-    float minDockLength = 0.0f;
+    float minDockLength = 0.0f;     // legacy field, preserved for older config files
+    bool dockLengthAuto = true;      // auto fits the icons; manual uses dockLength
+    float dockLength = 800.0f;       // total pill length in device-independent pixels
     bool iconShadows = true;
 
     // Effects

@@ -37,9 +37,27 @@ int main() {
         assert(config.Settings().alignment == DockAlignment::Center);
 
         HWND tab = GetDlgItem(window, 1034);
+        NMHDR changed{ tab, 1034, TCN_SELCHANGE };
+        TabCtrl_SetCurSel(tab, 1);
+        SendMessageW(window, WM_NOTIFY, 1034, reinterpret_cast<LPARAM>(&changed));
+        HWND mode = GetDlgItem(window, 1041);
+        HWND length = GetDlgItem(window, 1042);
+        assert(mode && length && !IsWindowEnabled(length));
+        SendMessageW(mode, CB_SETCURSEL, 1, 0);
+        SendMessageW(window, WM_COMMAND, MAKEWPARAM(1041, CBN_SELCHANGE), reinterpret_cast<LPARAM>(mode));
+        assert(!config.Settings().dockLengthAuto && IsWindowEnabled(length));
+        SendMessageW(length, TBM_SETPOS, TRUE, 120);
+        SendMessageW(window, WM_HSCROLL, TB_THUMBPOSITION, reinterpret_cast<LPARAM>(length));
+        assert(config.Settings().dockLength == 1200);
+        SendMessageW(mode, CB_SETCURSEL, 0, 0);
+        SendMessageW(window, WM_COMMAND, MAKEWPARAM(1041, CBN_SELCHANGE), reinterpret_cast<LPARAM>(mode));
+        assert(config.Settings().dockLengthAuto && !IsWindowEnabled(length));
+        assert(config.Settings().dockLength == 1200); // switching back must preserve the manual size
+        SendMessageW(mode, CB_SETCURSEL, 1, 0);
+        SendMessageW(window, WM_COMMAND, MAKEWPARAM(1041, CBN_SELCHANGE), reinterpret_cast<LPARAM>(mode));
+
         HWND list = GetDlgItem(window, 1022);
         TabCtrl_SetCurSel(tab, 3);
-        NMHDR changed{ tab, 1034, TCN_SELCHANGE };
         SendMessageW(window, WM_NOTIFY, 1034, reinterpret_cast<LPARAM>(&changed));
         assert(IsWindowVisible(list));
         NMCUSTOMDRAW draw{};
@@ -68,6 +86,9 @@ int main() {
         assert(config.Settings().alignment == DockAlignment::Center);
         settings.Close();
     }
+    ConfigManager reloaded;
+    assert(reloaded.Load());
+    assert(!reloaded.Settings().dockLengthAuto && reloaded.Settings().dockLength == 1200);
     std::error_code ec;
     std::filesystem::remove_all(temp, ec);
     std::puts("test_settings_win: all checks passed");

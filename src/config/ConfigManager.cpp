@@ -155,6 +155,7 @@ void ConfigManager::ClampSettings() {
     s.iconSize = std::clamp(s.iconSize, 24.0f, 128.0f);
     s.iconSpacing = std::clamp(s.iconSpacing, 0.0f, 48.0f);
     s.minDockLength = std::clamp(s.minDockLength, 0.0f, 2000.0f);
+    s.dockLength = std::clamp(s.dockLength, 100.0f, 4000.0f);
     s.maxMagnification = std::clamp(s.maxMagnification, 1.0f, 3.0f);
     s.magnifyRange = std::clamp(s.magnifyRange, 0.5f, 6.0f);
     s.position = static_cast<DockPosition>(std::clamp(static_cast<int>(s.position), 0, 2));
@@ -229,6 +230,8 @@ void ConfigManager::ApplyFromJson(const JsonRoot& rootWrap) {
     s.iconSize = GetNum(root, appearance, "iconSize", s.iconSize);
     s.iconSpacing = GetNum(root, appearance, "iconSpacing", s.iconSpacing);
     s.minDockLength = GetNum(root, appearance, "minDockLength", s.minDockLength);
+    s.dockLengthAuto = GetBool(root, appearance, "dockLengthAuto", s.dockLengthAuto);
+    s.dockLength = GetNum(root, appearance, "dockLength", s.dockLength);
     s.iconShadows = GetBool(root, appearance, "iconShadows", s.iconShadows);
 
     const Json::Value& effects = root["effects"];
@@ -295,6 +298,8 @@ bool ConfigManager::Save() {
     appearance.Set("iconSize", Json::Value::MakeNumber(s.iconSize));
     appearance.Set("iconSpacing", Json::Value::MakeNumber(s.iconSpacing));
     appearance.Set("minDockLength", Json::Value::MakeNumber(s.minDockLength));
+    appearance.Set("dockLengthAuto", Json::Value::MakeBool(s.dockLengthAuto));
+    appearance.Set("dockLength", Json::Value::MakeNumber(s.dockLength));
     appearance.Set("iconShadows", Json::Value::MakeBool(s.iconShadows));
     root.Set("appearance", std::move(appearance));
 
