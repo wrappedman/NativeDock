@@ -64,7 +64,7 @@ bool DockWindow::Create() {
     }
 
     m_hwnd = CreateWindowExW(
-        WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_ACCEPTFILES,
+        WS_EX_TOOLWINDOW | WS_EX_ACCEPTFILES,
         kWindowClassName,
         kWindowTitle,
         WS_POPUP,
@@ -107,7 +107,8 @@ void DockWindow::EnableDwmTransparency() {
     MARGINS margins = { -1, -1, -1, -1 };
     DwmExtendFrameIntoClientArea(m_hwnd, &margins);
 
-    DWM_WINDOW_CORNER_PREFERENCE cornerPref = DWMWCP_ROUND;
+    // Disable DWM's own window border/rounding so only our Direct2D pill is visible
+    DWM_WINDOW_CORNER_PREFERENCE cornerPref = DWMWCP_DONOTROUND;
     DwmSetWindowAttribute(
         m_hwnd,
         DWMWA_WINDOW_CORNER_PREFERENCE,
@@ -133,7 +134,7 @@ void DockWindow::UpdatePositionAndSize() {
 
     SetWindowPos(
         m_hwnd,
-        HWND_TOPMOST,
+        HWND_BOTTOM,
         rc.left, rc.top, rc.right - rc.left, rc.bottom - rc.top,
         SWP_NOACTIVATE | SWP_SHOWWINDOW
     );
@@ -206,6 +207,7 @@ void DockWindow::ShowItemContextMenu(int index, POINT screenPt) {
         AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
     }
 
+    AppendMenuW(menu, MF_STRING, ID_TRAY_ADD_APP, L"Add Application...");
     AppendMenuW(menu, MF_STRING, ID_CTX_ADD_SEP, L"Add Separator");
     AppendMenuW(menu, MF_STRING, ID_CTX_SETTINGS, L"Settings...");
 
