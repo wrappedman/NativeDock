@@ -158,6 +158,11 @@ bool ActivateWindow(HWND hwnd) {
 
 void BringToForeground(HWND hwnd) {
     if (!hwnd || !IsWindow(hwnd)) return;
+    // WS_EX_NOACTIVATE windows refuse activation; lift the style while we take the foreground
+    // (needed so popup menus shown for the dock dismiss when the user clicks elsewhere).
+    const LONG_PTR ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+    const bool noActivate = (ex & WS_EX_NOACTIVATE) != 0;
+    if (noActivate) SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex & ~static_cast<LONG_PTR>(WS_EX_NOACTIVATE));
     HWND foreground = GetForegroundWindow();
     DWORD fgThread = foreground ? GetWindowThreadProcessId(foreground, nullptr) : 0;
     const DWORD myThread = GetCurrentThreadId();
@@ -167,6 +172,7 @@ void BringToForeground(HWND hwnd) {
     }
     SetForegroundWindow(hwnd);
     if (attached) AttachThreadInput(myThread, fgThread, FALSE);
+    if (noActivate) SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex);
 }
 
 void CloseProcessWindows(DWORD pid) {
