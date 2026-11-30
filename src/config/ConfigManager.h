@@ -39,6 +39,7 @@ struct DockSettings {
     float backgroundOpacity = 0.72f;
     float cornerRadius = 18.0f;
     float iconSpacing = 12.0f;
+    float minDockLength = 120.0f;
 
     // Icons
     float iconSize = 48.0f;

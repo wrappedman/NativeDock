@@ -178,7 +178,7 @@ float DockRenderer::GetDesiredWidth(float dpiScale) const {
         total += items[i].isSeparator ? kSeparatorThickness : s.iconSize;
         if (i + 1 < items.size()) total += s.iconSpacing;
     }
-    return std::max(total, 120.0f) * dpiScale;
+    return std::max(total, s.minDockLength) * dpiScale;
 }
 
 float DockRenderer::GetDesiredHeight(float dpiScale) const {
@@ -194,7 +194,7 @@ float DockRenderer::GetDesiredHeight(float dpiScale) const {
         total += items[i].isSeparator ? kSeparatorThickness : s.iconSize;
         if (i + 1 < items.size()) total += s.iconSpacing;
     }
-    return std::max(total, 120.0f) * dpiScale;
+    return std::max(total, s.minDockLength) * dpiScale;
 }
 
 void DockRenderer::Render() {

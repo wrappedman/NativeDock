@@ -12,7 +12,10 @@ bool TrayManager::Initialize(HWND hwnd, HINSTANCE hInstance) {
     m_nid.uID = 1;
     m_nid.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
     m_nid.uCallbackMessage = WM_TRAYICON;
-    m_nid.hIcon = LoadIconW(nullptr, IDI_APPLICATION);
+    m_nid.hIcon = LoadIconW(hInstance, MAKEINTRESOURCEW(101));
+    if (!m_nid.hIcon) {
+        m_nid.hIcon = LoadIconW(nullptr, IDI_APPLICATION);
+    }
     wcscpy_s(m_nid.szTip, L"NativeDock");
 
     m_added = Shell_NotifyIconW(NIM_ADD, &m_nid) != FALSE;

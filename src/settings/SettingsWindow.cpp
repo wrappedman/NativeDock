@@ -25,6 +25,7 @@ namespace {
         IDC_SLD_OPACITY = 1010,
         IDC_SLD_RADIUS = 1011,
         IDC_SLD_SPACING = 1012,
+        IDC_SLD_DOCKLEN = 1019,
         IDC_BTN_BACKUP = 1013,
         IDC_BTN_RESET = 1014,
         IDC_BTN_APPLY = 1015,
@@ -69,7 +70,7 @@ void SettingsWindow::Show(HWND parent) {
         kSettingsClass,
         L"NativeDock Settings",
         WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU,
-        CW_USEDEFAULT, CW_USEDEFAULT, 480, 620,
+        CW_USEDEFAULT, CW_USEDEFAULT, 480, 655,
         parent,
         nullptr,
         m_hInstance,
@@ -160,6 +161,7 @@ void SettingsWindow::CreateControls() {
     addSlider(L"Opacity (10-100%):", IDC_SLD_OPACITY, 10, 100);
     addSlider(L"Corner Radius (0-32):", IDC_SLD_RADIUS, 0, 32);
     addSlider(L"Icon Spacing (4-32):", IDC_SLD_SPACING, 4, 32);
+    addSlider(L"Dock Length (120-1200):", IDC_SLD_DOCKLEN, 120, 1200);
     y += 8;
 
     // Advanced & Actions
@@ -186,6 +188,7 @@ void SettingsWindow::LoadFromConfig() {
     SendDlgItemMessageW(m_hwnd, IDC_SLD_OPACITY, TBM_SETPOS, TRUE, static_cast<LPARAM>(s.backgroundOpacity * 100.0f));
     SendDlgItemMessageW(m_hwnd, IDC_SLD_RADIUS, TBM_SETPOS, TRUE, static_cast<LPARAM>(s.cornerRadius));
     SendDlgItemMessageW(m_hwnd, IDC_SLD_SPACING, TBM_SETPOS, TRUE, static_cast<LPARAM>(s.iconSpacing));
+    SendDlgItemMessageW(m_hwnd, IDC_SLD_DOCKLEN, TBM_SETPOS, TRUE, static_cast<LPARAM>(s.minDockLength));
 }
 
 void SettingsWindow::SaveToConfig() {
@@ -209,6 +212,7 @@ void SettingsWindow::SaveToConfig() {
     s.backgroundOpacity = static_cast<float>(SendDlgItemMessageW(m_hwnd, IDC_SLD_OPACITY, TBM_GETPOS, 0, 0)) / 100.0f;
     s.cornerRadius = static_cast<float>(SendDlgItemMessageW(m_hwnd, IDC_SLD_RADIUS, TBM_GETPOS, 0, 0));
     s.iconSpacing = static_cast<float>(SendDlgItemMessageW(m_hwnd, IDC_SLD_SPACING, TBM_GETPOS, 0, 0));
+    s.minDockLength = static_cast<float>(SendDlgItemMessageW(m_hwnd, IDC_SLD_DOCKLEN, TBM_GETPOS, 0, 0));
 
     SetStartupWithWindows(s.startWithWindows);
     m_config.Save();

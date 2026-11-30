@@ -243,6 +243,7 @@ bool ConfigManager::ParseJson(const std::string& json) {
     if (ExtractNumberField(json, "backgroundOpacity", num)) m_settings.backgroundOpacity = static_cast<float>(std::clamp(num, 0.1, 1.0));
     if (ExtractNumberField(json, "cornerRadius", num)) m_settings.cornerRadius = static_cast<float>(std::clamp(num, 0.0, 32.0));
     if (ExtractNumberField(json, "iconSpacing", num)) m_settings.iconSpacing = static_cast<float>(std::clamp(num, 4.0, 32.0));
+    if (ExtractNumberField(json, "minDockLength", num)) m_settings.minDockLength = static_cast<float>(std::clamp(num, 120.0, 1200.0));
 
     if (ExtractNumberField(json, "iconSize", num)) m_settings.iconSize = static_cast<float>(std::clamp(num, 24.0, 96.0));
     if (ExtractBoolField(json, "showRunningIndicators", b)) m_settings.showRunningIndicators = b;
@@ -305,6 +306,7 @@ std::string ConfigManager::SerializeJson() const {
     ss << "  \"backgroundOpacity\": " << m_settings.backgroundOpacity << ",\n";
     ss << "  \"cornerRadius\": " << m_settings.cornerRadius << ",\n";
     ss << "  \"iconSpacing\": " << m_settings.iconSpacing << ",\n";
+    ss << "  \"minDockLength\": " << m_settings.minDockLength << ",\n";
     ss << "  \"iconSize\": " << m_settings.iconSize << ",\n";
     ss << "  \"showRunningIndicators\": " << (m_settings.showRunningIndicators ? "true" : "false") << ",\n";
     ss << "  \"enableMagnification\": " << (m_settings.enableMagnification ? "true" : "false") << ",\n";
