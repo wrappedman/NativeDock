@@ -136,9 +136,17 @@ bool DockWindow::Create() {
                    static_cast<unsigned long>(compHr), static_cast<int>(composed),
                    m_composed ? L"ON (WS_EX_NOREDIRECTIONBITMAP + premultiplied swap chain)" : L"OFF (opaque window)"));
 
+    ND_STEP(L"choose presentation (probe the driver)");
+    std::wstring presDetail;
+    const DockRenderer::Presentation presentation = DockRenderer::DecidePresentation(m_renderMode, m_composed, m_safeMode, &presDetail);
+    m_layered = (presentation == DockRenderer::Presentation::Layered);
+    ND_LOGI(std::wstring(L"presentation: ") + (m_layered ? L"layered window (WS_EX_LAYERED + UpdateLayeredWindow)"
+                                                          : L"swap chain") + L" - " + presDetail);
+
     ND_STEP(L"CreateWindowEx");
     DWORD exStyle = WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_ACCEPTFILES;
-    if (m_composed) exStyle |= WS_EX_NOREDIRECTIONBITMAP;   // alpha straight from the flip-model swap chain
+    if (m_layered) exStyle |= WS_EX_LAYERED;                 // per-pixel alpha via UpdateLayeredWindow
+    else if (m_composed) exStyle |= WS_EX_NOREDIRECTIONBITMAP;   // alpha straight from the flip-model swap chain
     m_hwnd = CreateWindowExW(
         exStyle, kWindowClassName, kWindowTitle, WS_POPUP,
         0, 0, 320, 96, nullptr, nullptr, m_hInstance, this);
@@ -154,7 +162,7 @@ bool DockWindow::Create() {
 
     ND_STEP(L"DwmExtendFrameIntoClientArea / window attributes");
     HRESULT frameHr = S_OK;
-    if (m_composed) {
+    if (m_composed && !m_layered) {
         // Sheet-of-glass: lets Direct2D pixels with alpha 0 be transparent and click-through.
         MARGINS margins = { -1, -1, -1, -1 };
         frameHr = DwmExtendFrameIntoClientArea(m_hwnd, &margins);
@@ -167,6 +175,7 @@ bool DockWindow::Create() {
 
     ND_STEP(L"DockRenderer::Initialize (D2D + DirectWrite factories)");
     m_renderer->SetTransparentWindow(m_composed);
+    m_renderer->SetPresentation(presentation);
     m_renderer->SetPreferredSwapChain(m_renderMode);
     if (m_renderMode != DockRenderer::SwapChainMode::Auto) {
         ND_LOGI(std::wstring(L"swap chain path forced by --render: ") + DockRenderer::SwapChainModeName(m_renderMode));
@@ -186,7 +195,7 @@ bool DockWindow::Create() {
     }
 
     ND_STEP(L"register OLE drop target + timers");
-    m_renderer->SetBlur(m_config.Settings().backgroundBlur && m_composed && m_accentAvailable);
+    m_renderer->SetBlur(m_config.Settings().backgroundBlur && m_composed && m_accentAvailable && !m_layered);
     RegisterDropTarget();
     m_taskbarCreatedMsg = RegisterWindowMessageW(L"TaskbarCreated");
     SetTimer(m_hwnd, TIMER_CURSOR, 50, nullptr);   // click-through bookkeeping (see UpdateInputTransparency)
@@ -485,14 +494,14 @@ LRESULT DockWindow::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
             // "presented but not visible" (off-screen, wrong z-order, hidden, no monitor, NaN layout).
             ND_LOGI(Format(L"after 3 s: frames=%u visible=%ls window=%ld,%ld-%ld,%ld client=%ldx%ld "
                            L"pill=%ld,%ld-%ld,%ld hide=%.3f hiddenTarget=%ls exStyle=0x%08lX style=0x%08lX "
-                           L"onMonitor=%ls composed=%ls blurApplied=%ls accent=%ls",
+                           L"onMonitor=%ls composed=%ls layered=%ls blurApplied=%ls accent=%ls",
                            m_renderer ? m_renderer->FrameCount() : 0u, IsWindowVisible(m_hwnd) ? L"yes" : L"NO",
                            wr.left, wr.top, wr.right, wr.bottom, cr.right, cr.bottom,
                            pill.left, pill.top, pill.right, pill.bottom, static_cast<double>(hide),
                            m_anim.IsHiddenTarget() ? L"yes" : L"no",
                            static_cast<unsigned long>(GetWindowLongPtrW(m_hwnd, GWL_EXSTYLE)),
                            static_cast<unsigned long>(GetWindowLongPtrW(m_hwnd, GWL_STYLE)),
-                           onMonitor ? L"yes" : L"NO", m_composed ? L"yes" : L"no",
+                           onMonitor ? L"yes" : L"NO", m_composed ? L"yes" : L"no", m_layered ? L"yes" : L"no",
                            m_blurApplied ? L"yes" : L"no", m_accentAvailable ? L"yes" : L"no"));
             if (m_renderer) {
                 ND_LOGI(L"renderer: " + m_renderer->Diagnostics());
@@ -632,7 +641,7 @@ bool DockWindow::IsDarkTheme() const {
 void DockWindow::ApplySettings() {
     RebuildModel();
     m_renderer->SetDark(IsDarkTheme());
-    m_renderer->SetBlur(m_config.Settings().backgroundBlur && m_composed && m_accentAvailable);
+    m_renderer->SetBlur(m_config.Settings().backgroundBlur && m_composed && m_accentAvailable && !m_layered);
     UpdateTaskbarVisibility();
     UpdateProcessTimer();
     UpdatePositionAndSize();
@@ -697,7 +706,7 @@ namespace {
 
 void DockWindow::UpdateDwmBlur() {
     if (!m_hwnd || !m_renderer) return;
-    bool want = m_config.Settings().backgroundBlur && m_composed && m_accentAvailable &&
+    bool want = m_config.Settings().backgroundBlur && m_composed && m_accentAvailable && !m_layered &&
                m_renderer->Transparent() &&                 // no blur behind an opaque fallback window
                !m_anim.IsHiddenTarget() && m_anim.HideOffset() < 0.01f;
 
@@ -834,7 +843,7 @@ void DockWindow::UpdateInputTransparency() {
 }
 
 void DockWindow::UpdateHover(float xPx, float yPx) {
-    const int entry = m_renderer->HitTest(xPx, yPx);
+    const int entry = m_renderer->HoverEntry(xPx, yPx);
     m_hoveredEntry = entry;
     m_renderer->SetHovered(entry);
     const float along = m_renderer->AlongFromPoint(xPx, yPx);

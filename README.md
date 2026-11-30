@@ -48,7 +48,7 @@ the first time, then builds `build\bin\NativeDock.exe`.
 |-----------------|---------------------------------------------------------|
 | `--config <dir>`| Use `<dir>` instead of `%LOCALAPPDATA%\NativeDock`      |
 | `--safe`        | Diagnostic mode: opaque window, no blur / click-through / auto-hide |
-| `--render <m>`  | Force the swap chain path: `auto` (default), `hwnd`, `discard`, `dcomp`, `opaque` |
+| `--render <m>`  | Force the presentation path: `auto` (default), `hwnd`, `discard`, `dcomp`, `layered`, `opaque` |
 | `--exit`        | Ask the running instance to quit                        |
 | `--help`        | Show the usage message                                  |
 
@@ -69,6 +69,13 @@ Send that file when reporting a problem.
   the path XAML/Chromium use), and finally an opaque window. Each attempt is logged
   (`swap chain created (<mode>)` / `swap chain <mode> failed (0x…)`); some old Intel drivers reject
   the first two with `DXGI_ERROR_INVALID_CALL`. `--render=<mode>` forces one path for testing.
+* Before the window is created the driver is asked (on a throw-away window) whether it accepts a
+  premultiplied-alpha flip swap chain at all. The answer is logged on the `presentation:` line.
+  When it does not - typically an old Intel driver under a new Windows build, where the swap chain
+  or the DirectComposition visual comes up as a **solid black rectangle** - the dock switches to a
+  layered window: Direct2D still renders on the GPU, the frame is read back into a DIB and handed to
+  `UpdateLayeredWindow`, whose per-pixel alpha is composited by DWM and therefore does not depend on
+  the 3D driver. `--render=layered` selects that path by hand. Blur-behind is unavailable there.
 
 ### Unit tests (any host)
 
@@ -122,3 +129,8 @@ tools/xcompile.sh           cross-compile check with Zig's MinGW-w64 (Linux/macO
 - With *auto-hide* enabled the dock is shown for 3 s after start / a settings change and then slides
   away; move the mouse to the bottom (or left/right) edge of the screen to reveal it, as on macOS.
 - `resources/sample.png` referenced by the design brief is not part of the repository.
+- On drivers without per-pixel-alpha swap chains the dock uses the layered path described above:
+  same look, no blur-behind, and one read-back per presented frame.
+- The settings window uses the Windows dark visual style (`DarkMode_Explorer` / `DarkMode_ItemsView`
+  parts, title bar via `DWMWA_USE_IMMERSIVE_DARK_MODE`) with a hand-painted tab strip; on Windows
+  versions without those parts the controls fall back to the classic light look.

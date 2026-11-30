@@ -126,6 +126,7 @@ private:
     bool m_safeMode = false;         // --safe (see SetSafeMode)
     DockRenderer::SwapChainMode m_renderMode = DockRenderer::SwapChainMode::Auto;   // --render
     std::wstring m_startupError;     // failure text of the last Create() attempt
+    bool m_layered = false;          // WS_EX_LAYERED + UpdateLayeredWindow (driver cannot do alpha swap chains)
     bool m_composed = true;          // DWM composition enabled (per-pixel alpha available)
     bool m_blurApplied = false;      // accent blur currently switched on for the window
     bool m_accentAvailable = true;   // user32!SetWindowCompositionAttribute found

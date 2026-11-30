@@ -56,11 +56,22 @@ public:
     // How the swap chain is presented. The dock tries the per-pixel-alpha paths in order and
     // falls back to an opaque window when the GPU/driver rejects them (seen on old Intel
     // drivers with CreateSwapChainForHwnd + DXGI_ALPHA_MODE_PREMULTIPLIED -> DXGI_ERROR_INVALID_CALL).
-    enum class SwapChainMode { Auto, HwndSequential, HwndDiscard, Composition, Opaque };
+    enum class SwapChainMode { Auto, HwndSequential, HwndDiscard, Composition, Layered, Opaque };
     static bool ParseSwapChainMode(const wchar_t* name, SwapChainMode& out);
     static const wchar_t* SwapChainModeName(SwapChainMode mode);
     void SetPreferredSwapChain(SwapChainMode mode) { m_preferredMode = mode; }
     SwapChainMode ActiveSwapChainMode() const { return m_activeMode; }
+
+    // How pixels reach the screen. Must be decided *before* the window is created, because the
+    // window styles differ: a per-pixel-alpha swap chain needs WS_EX_NOREDIRECTIONBITMAP, the
+    // layered path (GPU render -> read-back -> GDI UpdateLayeredWindow) needs WS_EX_LAYERED.
+    // The layered path is the fallback for drivers that reject or ignore premultiplied swap
+    // chains (seen on Intel HD 4400 with Windows build 26300): its alpha comes from DWM's
+    // layered-window compositing, which does not involve the 3D driver at all.
+    enum class Presentation { SwapChain, Layered };
+    static Presentation DecidePresentation(SwapChainMode preferred, bool composed, bool safeMode, std::wstring* detail);
+    void SetPresentation(Presentation p) { m_presentation = p; }
+    Presentation GetPresentation() const { return m_presentation; }
 
     // Diagnostics: first error that stopped rendering, and whether a frame was ever presented.
     bool FramePresented() const { return m_frames > 0; }
@@ -78,6 +89,7 @@ public:
     // Geometry -----------------------------------------------------------------------
     DockPlacementPx GetDesiredSize(UINT dpi, int availableAlongPx);
     int   HitTest(float xPx, float yPx);
+    int   HoverEntry(float xPx, float yPx);   // strict hit, else the nearest icon across a gap
     bool  IsInsidePill(float xPx, float yPx);
     float AlongFromPoint(float xPx, float yPx);
     float CrossFromPoint(float xPx, float yPx);
@@ -129,6 +141,10 @@ private:
     // Device
     bool CreateDeviceResources();
     bool CreateSwapChainWithFallback(IDXGIFactory2* factory);
+    bool CreateLayeredTarget();
+    bool CreateLayeredDib();
+    bool PresentLayered();
+    static bool ProbeHwndAlphaSwapChain(std::wstring& detail);
     bool TrySwapChain(IDXGIFactory2* factory, SwapChainMode mode);
     bool AttachCompositionVisual();
     void ReleaseComposition();
@@ -146,6 +162,7 @@ private:
     void ComputeMetrics(UINT dpi, float availableAlongDips);
     void UpdateLayout();
     void UpdateMagnifyTargets();
+    float MagnifiedPosOf(float p) const;
 
     // Drawing
     D2D1_RECT_F AlongRect(float along, float len, float crossStart, float crossLen) const;
@@ -189,6 +206,15 @@ private:
     ComPtr<IDXGISwapChain1> m_swapChain;
     // DirectComposition tree for a composition swap chain (raw pointers: dcomp.h is only
     // included by DockRenderer.cpp, so the types cannot be put into ComPtr here).
+    // Layered presentation (WS_EX_LAYERED + UpdateLayeredWindow)
+    Presentation m_presentation = Presentation::SwapChain;
+    ComPtr<ID3D11DeviceContext> m_d3dCtx;
+    ComPtr<ID3D11Texture2D> m_layerTexture;      // D2D renders here
+    ComPtr<ID3D11Texture2D> m_layerStaging;      // read-back copy
+    HDC  m_memDc = nullptr;                      // memory DC with the DIB selected
+    HBITMAP m_dib = nullptr;
+    HGDIOBJ m_dibOld = nullptr;
+    unsigned char* m_dibBits = nullptr;
     IDCompositionDevice*  m_dcomp = nullptr;
     IDCompositionTarget* m_dcompTarget = nullptr;
     IDCompositionVisual* m_dcompVisual = nullptr;

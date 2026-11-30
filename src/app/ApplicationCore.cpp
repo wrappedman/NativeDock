@@ -49,7 +49,7 @@ int ApplicationCore::Usage() {
         L"Usage: NativeDock.exe [options]\n\n"
         L"  --config <dir>   use <dir> instead of %LOCALAPPDATA%\\NativeDock\n"
         L"  --safe           diagnostic mode: opaque window, no blur / click-through / auto-hide\n"
-        L"  --render <mode>  force the swap chain path: auto (default), hwnd, discard, dcomp, opaque\n"
+        L"  --render <mode>  force the presentation path: auto (default), hwnd, discard, dcomp, layered, opaque\n"
         L"  --exit           ask the running instance to quit\n"
         L"  --help           show this message\n\n"
         L"Troubleshooting: nativedock.log is written next to NativeDock.exe.",

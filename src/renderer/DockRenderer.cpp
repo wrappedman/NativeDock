@@ -9,6 +9,7 @@
 #include <dcomp.h>
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 
 namespace NativeDock {
 
@@ -133,7 +134,7 @@ bool DockRenderer::CreateDeviceResources() {
         m_shadowDirty = true;
     }
 
-    if (!m_swapChain) {
+    if (!m_swapChain && m_presentation != Presentation::Layered) {   // the layered path has no swap chain
         ComPtr<IDXGIDevice> dxgiDevice;
         ComPtr<IDXGIAdapter> adapter;
         ComPtr<IDXGIFactory2> factory;
@@ -154,7 +155,111 @@ bool DockRenderer::CreateDeviceResources() {
         if (!CreateSwapChainWithFallback(factory.Get())) return false;
     }
 
+    if (m_presentation == Presentation::Layered) return CreateLayeredTarget();
     return CreateTargetBitmap();
+}
+
+// ---------------------------------------------------------------------------
+// Layered presentation: D2D renders into a texture, which is copied into a 32-bit DIB and
+// handed to UpdateLayeredWindow. Per-pixel alpha comes from DWM's layered-window path.
+// ---------------------------------------------------------------------------
+bool DockRenderer::CreateLayeredTarget() {
+    m_dc->SetTarget(nullptr);
+    m_target.Reset();
+    m_layerTexture.Reset();
+    m_layerStaging.Reset();
+    if (m_width == 0 || m_height == 0) return false;
+    if (!m_d3dCtx) {
+        m_d3d->GetImmediateContext(m_d3dCtx.GetAddressOf());
+        if (!m_d3dCtx) return Fail(L"ID3D11Device::GetImmediateContext", E_NOINTERFACE);
+    }
+
+    D3D11_TEXTURE2D_DESC td{};
+    td.Width = m_width;
+    td.Height = m_height;
+    td.MipLevels = 1;
+    td.ArraySize = 1;
+    td.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+    td.SampleDesc.Count = 1;
+    td.Usage = D3D11_USAGE_DEFAULT;
+    td.BindFlags = D3D11_BIND_RENDER_TARGET;
+    HRESULT hr = m_d3d->CreateTexture2D(&td, nullptr, m_layerTexture.GetAddressOf());
+    if (FAILED(hr)) return Fail(L"ID3D11Device::CreateTexture2D (layered render texture)", hr);
+
+    ComPtr<IDXGISurface> surface;
+    if (FAILED(m_layerTexture.As(&surface))) return Fail(L"QueryInterface(IDXGISurface) on the layered texture", E_NOINTERFACE);
+    D2D1_BITMAP_PROPERTIES1 props = D2D1::BitmapProperties1(
+        D2D1_BITMAP_OPTIONS_TARGET | D2D1_BITMAP_OPTIONS_CANNOT_DRAW,
+        D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED), m_dpi, m_dpi);
+    hr = m_dc->CreateBitmapFromDxgiSurface(surface.Get(), &props, m_target.GetAddressOf());
+    if (FAILED(hr)) return Fail(L"ID2D1DeviceContext::CreateBitmapFromDxgiSurface (layered)", hr);
+    m_dc->SetTarget(m_target.Get());
+
+    D3D11_TEXTURE2D_DESC sd = td;
+    sd.Usage = D3D11_USAGE_STAGING;
+    sd.BindFlags = 0;
+    sd.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    hr = m_d3d->CreateTexture2D(&sd, nullptr, m_layerStaging.GetAddressOf());
+    if (FAILED(hr)) return Fail(L"ID3D11Device::CreateTexture2D (layered read-back)", hr);
+
+    if (!CreateLayeredDib()) return false;
+    if (m_targetLogs++ < 2) {
+        ND_LOGI(Format(L"layered target ready: %ux%u px (D2D texture -> read-back -> UpdateLayeredWindow), dpi %u", m_width, m_height, m_dpi));
+    }
+    return true;
+}
+
+bool DockRenderer::CreateLayeredDib() {
+    if (!m_memDc) m_memDc = CreateCompatibleDC(nullptr);
+    if (!m_memDc) { m_lastError = L"CreateCompatibleDC failed"; ND_LOGE(m_lastError); return false; }
+    if (m_dib) {
+        SelectObject(m_memDc, m_dibOld);
+        DeleteObject(m_dib);
+        m_dib = nullptr;
+        m_dibOld = nullptr;
+    }
+    BITMAPINFO bi{};
+    bi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    bi.bmiHeader.biWidth = static_cast<LONG>(m_width);
+    bi.bmiHeader.biHeight = -static_cast<LONG>(m_height);   // top-down, same row order as the texture
+    bi.bmiHeader.biPlanes = 1;
+    bi.bmiHeader.biBitCount = 32;
+    bi.bmiHeader.biCompression = BI_RGB;
+    void* bits = nullptr;
+    m_dib = CreateDIBSection(nullptr, &bi, DIB_RGB_COLORS, &bits, nullptr, 0);
+    if (!m_dib || !bits) {
+        m_lastError = L"CreateDIBSection failed, error " + std::to_wstring(GetLastError());
+        ND_LOGE(m_lastError);
+        return false;
+    }
+    m_dibBits = static_cast<unsigned char*>(bits);
+    m_dibOld = SelectObject(m_memDc, m_dib);
+    std::memset(m_dibBits, 0, static_cast<size_t>(m_width) * m_height * 4);   // start fully transparent
+    return true;
+}
+
+bool DockRenderer::PresentLayered() {
+    if (!m_d3dCtx || !m_layerTexture || !m_layerStaging || !m_memDc || !m_dib) return false;
+    m_d3dCtx->CopyResource(m_layerStaging.Get(), m_layerTexture.Get());
+    D3D11_MAPPED_SUBRESOURCE mapped{};
+    HRESULT hr = m_d3dCtx->Map(m_layerStaging.Get(), 0, D3D11_MAP_READ, 0, &mapped);
+    if (FAILED(hr)) return Fail(L"ID3D11DeviceContext::Map (layered read-back)", hr);
+    const size_t rowBytes = static_cast<size_t>(m_width) * 4;
+    for (UINT y = 0; y < m_height; ++y) {
+        std::memcpy(m_dibBits + static_cast<size_t>(y) * rowBytes,
+                    static_cast<const unsigned char*>(mapped.pData) + static_cast<size_t>(y) * mapped.RowPitch, rowBytes);
+    }
+    m_d3dCtx->Unmap(m_layerStaging.Get(), 0);
+
+    SIZE size{ static_cast<LONG>(m_width), static_cast<LONG>(m_height) };
+    POINT src{ 0, 0 };
+    BLENDFUNCTION blend{ AC_SRC_OVER, 0, 255, AC_SRC_ALPHA };   // premultiplied source alpha
+    if (!UpdateLayeredWindow(m_hwnd, m_memDc, nullptr, &size, m_memDc, &src, 0, &blend, ULW_ALPHA)) {
+        m_lastError = L"UpdateLayeredWindow failed, error " + std::to_wstring(GetLastError());
+        ND_LOGE(m_lastError);
+        return false;
+    }
+    return true;
 }
 
 // ---------------------------------------------------------------------------
@@ -174,6 +279,7 @@ const wchar_t* DockRenderer::SwapChainModeName(SwapChainMode mode) {
     case SwapChainMode::HwndSequential: return L"hwnd-flip-sequential";
     case SwapChainMode::HwndDiscard:    return L"hwnd-flip-discard";
     case SwapChainMode::Composition:    return L"directcomposition";
+    case SwapChainMode::Layered:        return L"layered (UpdateLayeredWindow)";
     case SwapChainMode::Opaque:         return L"opaque";
     default:                            return L"auto";
     }
@@ -184,8 +290,78 @@ bool DockRenderer::ParseSwapChainMode(const wchar_t* name, SwapChainMode& out) {
     if (wcscmp(name, L"hwnd") == 0 || wcscmp(name, L"sequential") == 0) { out = SwapChainMode::HwndSequential; return true; }
     if (wcscmp(name, L"discard") == 0)  { out = SwapChainMode::HwndDiscard; return true; }
     if (wcscmp(name, L"dcomp") == 0 || wcscmp(name, L"composition") == 0) { out = SwapChainMode::Composition; return true; }
+    if (wcscmp(name, L"layered") == 0)  { out = SwapChainMode::Layered; return true; }
     if (wcscmp(name, L"opaque") == 0)   { out = SwapChainMode::Opaque; return true; }
     return false;
+}
+
+// Ask the driver, on a throw-away window with the dock window's styles, whether it accepts a
+// premultiplied-alpha flip-model swap chain. Some old Intel drivers answer DXGI_ERROR_INVALID_CALL.
+bool DockRenderer::ProbeHwndAlphaSwapChain(std::wstring& detail) {
+    const HINSTANCE inst = GetModuleHandleW(nullptr);
+    constexpr wchar_t* kProbeClass = L"NativeDockProbeWindowClass";
+    WNDCLASSEXW wc{};
+    wc.cbSize = sizeof(wc);
+    wc.lpfnWndProc = DefWindowProcW;
+    wc.hInstance = inst;
+    wc.lpszClassName = kProbeClass;
+    RegisterClassExW(&wc);   // ERROR_CLASS_ALREADY_EXISTS is fine
+    HWND probe = CreateWindowExW(WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, kProbeClass, L"",
+                                 WS_POPUP, 0, 0, 16, 16, nullptr, nullptr, inst, nullptr);
+    if (!probe) {
+        detail = L"probe window could not be created (error " + std::to_wstring(GetLastError()) + L") - assuming yes";
+        return true;
+    }
+    bool ok = true;
+    ComPtr<ID3D11Device> device;
+    ComPtr<IDXGISwapChain1> sc;
+    D3D_FEATURE_LEVEL level = D3D_FEATURE_LEVEL_11_0;
+    HRESULT hr = D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+                                   nullptr, 0, D3D11_SDK_VERSION, device.GetAddressOf(), &level, nullptr);
+    if (FAILED(hr)) {
+        detail = Format(L"no hardware D3D11 device (0x%08lX) - WARP will be used, assuming yes", static_cast<unsigned long>(hr));
+    } else {
+        ComPtr<IDXGIDevice> dxgiDevice;
+        ComPtr<IDXGIAdapter> adapter;
+        ComPtr<IDXGIFactory2> factory;
+        hr = device.As(&dxgiDevice);
+        if (SUCCEEDED(hr)) hr = dxgiDevice->GetAdapter(adapter.GetAddressOf());
+        if (SUCCEEDED(hr)) hr = adapter->GetParent(__uuidof(IDXGIFactory2), reinterpret_cast<void**>(factory.GetAddressOf()));
+        if (FAILED(hr)) {
+            detail = L"probe could not reach the DXGI factory - assuming yes";
+        } else {
+            DXGI_SWAP_CHAIN_DESC1 desc{};
+            desc.Width = 16; desc.Height = 16;
+            desc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+            desc.SampleDesc.Count = 1;
+            desc.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
+            desc.BufferCount = 2;
+            desc.SwapEffect = DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL;
+            desc.AlphaMode = DXGI_ALPHA_MODE_PREMULTIPLIED;
+            desc.Scaling = DXGI_SCALING_NONE;
+            hr = factory->CreateSwapChainForHwnd(device.Get(), probe, &desc, nullptr, nullptr, sc.GetAddressOf());
+            ok = SUCCEEDED(hr);
+            detail = Format(L"CreateSwapChainForHwnd(premultiplied) on a probe window: 0x%08lX -> %ls",
+                            static_cast<unsigned long>(hr), ok ? L"supported" : L"NOT supported (driver rejects per-pixel alpha swap chains)");
+        }
+    }
+    sc.Reset();
+    device.Reset();
+    DestroyWindow(probe);
+    return ok;
+}
+
+DockRenderer::Presentation DockRenderer::DecidePresentation(SwapChainMode preferred, bool composed, bool safeMode, std::wstring* detail) {
+    if (!composed || safeMode) return Presentation::SwapChain;            // opaque swap chain
+    if (preferred == SwapChainMode::Layered) {
+        if (detail) *detail = L"forced by --render=layered";
+        return Presentation::Layered;
+    }
+    if (preferred != SwapChainMode::Auto) return Presentation::SwapChain;   // forced hwnd/discard/dcomp/opaque
+    std::wstring d;
+    const bool ok = ProbeHwndAlphaSwapChain(d);
+    if (detail) *detail = d;
+    return ok ? Presentation::SwapChain : Presentation::Layered;
 }
 
 bool DockRenderer::CreateSwapChainWithFallback(IDXGIFactory2* factory) {
@@ -208,7 +384,7 @@ bool DockRenderer::CreateSwapChainWithFallback(IDXGIFactory2* factory) {
         }
     }
     for (M mode : order) {
-        if (mode == M::Auto) continue;
+        if (mode == M::Auto || mode == M::Layered) continue;   // layered never uses a swap chain
         if (mode == M::Opaque) m_transparent = false;   // target bitmap / clear colour follow
         if (TrySwapChain(factory, mode)) {
             m_activeMode = mode;
@@ -350,6 +526,10 @@ void DockRenderer::DiscardDeviceResources() {
     m_dc.Reset();
     m_swapChain.Reset();
     ReleaseComposition();
+    m_layerTexture.Reset();
+    m_layerStaging.Reset();
+    m_d3dCtx.Reset();
+    if (m_dib) { SelectObject(m_memDc, m_dibOld); DeleteObject(m_dib); m_dib = nullptr; m_dibOld = nullptr; m_dibBits = nullptr; }
     m_d2dDevice.Reset();
     m_d3d.Reset();
     m_transparent = m_compositionRequested;   // re-evaluate the alpha path on the next device creation
@@ -361,7 +541,16 @@ void DockRenderer::Resize(UINT widthPx, UINT heightPx) {
     if (widthPx == m_width && heightPx == m_height && (m_target || !m_dc)) return;
     m_width = widthPx;
     m_height = heightPx;
-    if (!m_dc || !m_swapChain) return;
+    if (!m_dc) return;
+    if (m_presentation == Presentation::Layered) {
+        m_dc->SetTarget(nullptr);
+        m_target.Reset();
+        if (m_width == 0 || m_height == 0) return;
+        CreateLayeredTarget();
+        m_shadowDirty = true;
+        return;
+    }
+    if (!m_swapChain) return;
 
     m_dc->SetTarget(nullptr);
     m_target.Reset();
@@ -631,7 +820,9 @@ void DockRenderer::ComputeMetrics(UINT dpi, float availableAlongDips) {
 
 void DockRenderer::UpdateMagnifyTargets() {
     const int n = m_model ? m_model->Count() : 0;
-    const bool active = m_m.magnify && m_cursorInside && m_dragEntry < 0 && m_hovered >= 0;
+    // Magnification follows the *continuous* cursor position relative to the base layout (as on
+    // macOS), so crossing the gap between two icons never snaps everything back to 1.0.
+    const bool active = m_m.magnify && m_cursorInside && m_dragEntry < 0;
     const float radius = m_m.iconSize * m_m.range;
     for (int i = 0; i < n; ++i) {
         float target = 1.0f;
@@ -709,9 +900,8 @@ void DockRenderer::UpdateLayout() {
         shift = m_m.baseStart;                                   // the gap replaces the slot: no net growth
     } else if (insert >= 0) {
         shift = (m_m.areaLen - total) * 0.5f;                    // drop preview: keep the group centred
-    } else if (m_m.magnify && m_cursorInside && m_hovered >= 0 && m_hovered < n) {
-        const Layout& a = m_layout[m_hovered];
-        shift = a.baseCenter - (a.along + a.len * 0.5f);         // keep the hovered icon under the cursor
+    } else if (m_m.magnify && m_cursorInside) {
+        shift = m_cursorAlong - MagnifiedPosOf(m_cursorAlong);   // the base point under the cursor stays put
     } else {
         shift = (m_m.areaLen - total) * 0.5f;
     }
@@ -742,6 +932,28 @@ void DockRenderer::UpdateLayout() {
     if (dragging) {
         m_anim.SetTargetAlong(static_cast<size_t>(drag), gapAlong + shift);
     }
+}
+
+// Position of base-layout point p inside the magnified layout, before the shift is applied
+// (m_layout[i].along holds the unshifted prefix at this point). Spacing between entries is not
+// magnified, so a point in a gap maps linearly across it - the mapping is continuous in p.
+float DockRenderer::MagnifiedPosOf(float p) const {
+    const int n = static_cast<int>(m_layout.size());
+    if (n == 0) return p;
+    const float first = m_layout[0].baseAlong;
+    if (p <= first) return p - first;
+    for (int i = 0; i < n; ++i) {
+        const Layout& L = m_layout[i];
+        const float baseEnd = L.baseAlong + L.baseLen;
+        if (p < baseEnd) {
+            const float t = L.baseLen > 0.0f ? (p - L.baseAlong) / L.baseLen : 0.0f;
+            return L.along + t * L.len;
+        }
+        const bool last = (i + 1 >= n);
+        const float nextBase = last ? baseEnd : m_layout[i + 1].baseAlong;
+        if (p < nextBase || last) return L.along + L.len + (p - baseEnd);
+    }
+    return p;
 }
 
 // ---------------------------------------------------------------------------
@@ -803,6 +1015,31 @@ int DockRenderer::HitTest(float xPx, float yPx) {
         if (along >= a && along <= a + m_layout[i].len) return i;
     }
     return -1;
+}
+
+// Which entry counts as hovered. Clicks use HitTest (a gap is a gap), but for the hover
+// feedback we snap to the nearest icon: crossing the spacing between two icons must not
+// drop the lift / tooltip / magnification for a frame.
+int DockRenderer::HoverEntry(float xPx, float yPx) {
+    const int hit = HitTest(xPx, yPx);
+    if (hit >= 0 || !m_model || m_dragEntry >= 0) return hit;
+    const float along = AlongFromPoint(xPx, yPx);
+    const float cross = CrossFromPoint(xPx, yPx);
+    const float cs = m_m.crossStart, ce = cs + m_m.pillCross;
+    const float lo = (m_m.growSign < 0) ? cs - m_m.maxOverflow : cs;
+    const float hi = (m_m.growSign > 0) ? ce + m_m.maxOverflow : ce;
+    if (cross < lo || cross > hi) return -1;
+    if (!IsInsidePill(xPx, yPx)) return -1;
+    int best = -1;
+    float bestDist = 1e9f;
+    const int n = m_model->Count();
+    for (int i = 0; i < n; ++i) {
+        if (m_layout[i].sep) continue;                    // separators never take the hover
+        const float a = kShadow + m_anim.Along(static_cast<size_t>(i));
+        const float d = std::fabs(along - (a + m_layout[i].len * 0.5f));
+        if (d < bestDist) { bestDist = d; best = i; }
+    }
+    return best;
 }
 
 bool DockRenderer::IsInsidePill(float xPx, float yPx) {
@@ -1073,6 +1310,18 @@ void DockRenderer::Render() {
         return;
     }
     if (FAILED(hr)) Fail(L"ID2D1DeviceContext::EndDraw", hr);
+    if (m_presentation == Presentation::Layered) {
+        m_lastPresentHr = S_OK;
+        const bool shown = PresentLayered();
+        if (FAILED(hr) || !shown || m_frameLogs < 3) {
+            ++m_frameLogs;
+            ND_LOGI(Format(L"frame #%u: %ux%u px, EndDraw=0x%08lX UpdateLayeredWindow=%ls", m_frames, m_width, m_height,
+                           static_cast<unsigned long>(hr), shown ? L"ok" : L"FAILED"));
+            if (m_frameLogs == 1 && shown) ND_STEP(L"first frame presented");
+        }
+        if (shown && hr == S_OK) ++m_frames;
+        return;
+    }
     if (m_swapChain) {
         const HRESULT pr = m_swapChain->Present(0, 0);
         m_lastPresentHr = pr;
@@ -1096,8 +1345,9 @@ std::wstring DockRenderer::Diagnostics() const {
     std::wstring s = L"adapter=" + (m_adapterName.empty() ? std::wstring(L"?") : m_adapterName);
     s += L", d3d=" + std::wstring(m_d3d ? L"ok" : L"none") + L", context=" + std::wstring(m_dc ? L"ok" : L"none") +
          L", target=" + std::wstring(m_target ? L"ok" : L"none") + L", swapChain=" + std::wstring(m_swapChain ? L"ok" : L"none");
-    s += Format(L", back buffer %ux%u, dpi %u, mode=%ls, transparent=%ls, fill brush=%ls, entries=%d, lastEndDraw=0x%08lX, lastPresent=0x%08lX",
-                m_width, m_height, m_dpi, SwapChainModeName(m_activeMode), m_transparent ? L"yes" : L"no",
+    s += Format(L", back buffer %ux%u, dpi %u, mode=%ls (%ls), transparent=%ls, fill brush=%ls, entries=%d, lastEndDraw=0x%08lX, lastPresent=0x%08lX",
+                m_width, m_height, m_dpi, SwapChainModeName(m_activeMode),
+                m_presentation == Presentation::Layered ? L"layered window" : L"swap chain", m_transparent ? L"yes" : L"no",
                 m_brFill ? L"ok" : L"MISSING", m_model ? m_model->Count() : 0,
                 static_cast<unsigned long>(m_lastEndDrawHr), static_cast<unsigned long>(m_lastPresentHr));
     return s;

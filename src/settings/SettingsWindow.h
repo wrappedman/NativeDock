@@ -62,6 +62,7 @@ private:
     ApplyCallback m_onApply;
     HWND m_hwnd = nullptr;
     HFONT m_font = nullptr;
+    HFONT m_fontBold = nullptr;   // selected tab label
     UINT m_dpi = 96;
     Tab m_tab = Tab::General;
 

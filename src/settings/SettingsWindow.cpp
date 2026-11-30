@@ -15,6 +15,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cwchar>
+#include <iterator>
 #include <utility>
 
 namespace NativeDock {
@@ -47,6 +48,133 @@ namespace {
                   IDC_E_HINT = 2012;
 
     void SetWndText(HWND h, const std::wstring& s) { SetWindowTextW(h, s.c_str()); }
+    // -----------------------------------------------------------------------
+    // Dark theme
+    // -----------------------------------------------------------------------
+    constexpr COLORREF kBgWindow   = RGB(32, 32, 36);      // window background
+    constexpr COLORREF kBgPanel    = RGB(40, 40, 46);      // page area / cards
+    constexpr COLORREF kBgHover    = RGB(58, 58, 66);      // control hover
+    constexpr COLORREF kBgActive   = RGB(72, 72, 82);      // control pressed
+    constexpr COLORREF kBgDropdown = RGB(44, 44, 52);      // combo dropdowns
+    constexpr COLORREF kBgInput    = RGB(36, 36, 42);      // text fields
+    constexpr COLORREF kBgAccent   = RGB(0, 120, 215);     // accent (tab underline)
+    constexpr COLORREF kBgAccentHi = RGB(20, 140, 235);
+    constexpr COLORREF kTextMain   = RGB(240, 240, 243);
+    constexpr COLORREF kTextDim    = RGB(160, 160, 168);
+    constexpr COLORREF kBorder     = RGB(64, 64, 72);
+    constexpr COLORREF kBorderHi   = RGB(96, 96, 108);
+
+    HBRUSH g_brWindow = nullptr, g_brPanel = nullptr, g_brHover = nullptr, g_brActive = nullptr,
+           g_brDropdown = nullptr, g_brInput = nullptr, g_brAccent = nullptr, g_brBorder = nullptr;
+    HFONT  g_fontBold = nullptr;
+
+    void Theme_Create() {
+        if (g_brWindow) return;                     // already created
+        g_brWindow   = CreateSolidBrush(kBgWindow);
+        g_brPanel    = CreateSolidBrush(kBgPanel);
+        g_brHover    = CreateSolidBrush(kBgHover);
+        g_brActive   = CreateSolidBrush(kBgActive);
+        g_brDropdown = CreateSolidBrush(kBgDropdown);
+        g_brInput    = CreateSolidBrush(kBgInput);
+        g_brAccent   = CreateSolidBrush(kBgAccent);
+        g_brBorder   = CreateSolidBrush(kBorder);
+    }
+
+    // uxtheme exports the dark-mode helpers only by ordinal, so resolve them dynamically and
+    // treat every one of them as optional (Windows 10 1809+ / Windows 11).
+    using FnSetWindowTheme = HRESULT(WINAPI*)(HWND, LPCWSTR, LPCWSTR);
+    using FnAllowDarkModeForWindow = bool(WINAPI*)(HWND, bool);
+    using FnSetPreferredAppMode = int(WINAPI*)(int);
+
+    struct DarkModeApi {
+        FnSetWindowTheme          SetWindowTheme = nullptr;
+        FnAllowDarkModeForWindow  AllowDarkModeForWindow = nullptr;
+        FnSetPreferredAppMode     SetPreferredAppMode = nullptr;
+        bool probed = false;
+    };
+    DarkModeApi g_dark;
+
+    void DarkMode_Probe() {
+        if (g_dark.probed) return;
+        g_dark.probed = true;
+        HMODULE ux = LoadLibraryW(L"uxtheme.dll");
+        if (!ux) return;
+        g_dark.SetWindowTheme = reinterpret_cast<FnSetWindowTheme>(
+            reinterpret_cast<void*>(GetProcAddress(ux, "SetWindowTheme")));
+        g_dark.AllowDarkModeForWindow = reinterpret_cast<FnAllowDarkModeForWindow>(
+            reinterpret_cast<void*>(GetProcAddress(ux, MAKEINTRESOURCEA(133))));
+        g_dark.SetPreferredAppMode = reinterpret_cast<FnSetPreferredAppMode>(
+            reinterpret_cast<void*>(GetProcAddress(ux, MAKEINTRESOURCEA(135))));
+        // Keep the module loaded for the lifetime of the process: the controls keep using it.
+    }
+
+    // Applies the Windows 11 dark visual style to one control. `theme` selects the class part.
+    void DarkMode_Apply(HWND control, const wchar_t* theme = L"DarkMode_Explorer") {
+        if (!control) return;
+        DarkMode_Probe();
+        if (g_dark.AllowDarkModeForWindow) g_dark.AllowDarkModeForWindow(control, true);
+        if (g_dark.SetWindowTheme && theme) g_dark.SetWindowTheme(control, theme, nullptr);
+    }
+
+    // Title bar + menu dark mode for the top-level window.
+    void DarkMode_Window(HWND window) {
+        if (!window) return;
+        if (g_dark.AllowDarkModeForWindow) g_dark.AllowDarkModeForWindow(window, true);
+        const BOOL dark = TRUE;
+        DwmSetWindowAttribute(window, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark, sizeof(dark));
+        const int corner = 2;                                    // DWMWCP_ROUND (Windows 11)
+        DwmSetWindowAttribute(window, 33, &corner, sizeof(corner));
+    }
+
+    void DarkMode_EnableApp() {
+        DarkMode_Probe();
+        if (g_dark.SetPreferredAppMode) g_dark.SetPreferredAppMode(2);   // ForceDark
+    }
+
+    // Flat, modern tab strip: dark background, page "card", accent underline under the
+    // selected tab, no classic tab borders.
+    void PaintTabPageCard(HWND tabCtrl, HDC dc, const RECT& control) {
+        FillRect(dc, &control, g_brWindow);
+        RECT page = control;
+        TabCtrl_AdjustRect(tabCtrl, FALSE, &page);          // client rect -> display rect
+        FillRect(dc, &page, g_brPanel);
+        FrameRect(dc, &page, g_brBorder);
+    }
+
+    void PaintTabItem(HWND tabCtrl, HDC dc, int index, const RECT& item, UINT itemState,
+                      HFONT normal, HFONT bold) {
+        const bool selected = (itemState & CDIS_SELECTED) != 0;
+        const bool hot = (itemState & CDIS_HOT) != 0;
+        const UINT dpi = GetDpiForWindow(tabCtrl) ? GetDpiForWindow(tabCtrl) : 96;
+        auto px = [dpi](int v) { return MulDiv(v, static_cast<int>(dpi), 96); };
+        wchar_t text[64] = { 0 };
+        TCITEMW ti{};
+        ti.mask = TCIF_TEXT;
+        ti.pszText = text;
+        ti.cchTextMax = static_cast<int>(std::size(text));
+        if (!TabCtrl_GetItem(tabCtrl, index, &ti)) return;
+
+        RECT r = item;
+        if (selected) {
+            r.bottom += 1;                                   // merge the tab into the page card
+            FillRect(dc, &r, g_brPanel);
+        } else if (hot) {
+            FillRect(dc, &r, g_brHover);
+        }
+        if (selected) {                                      // accent underline
+            RECT u = r;
+            u.top = r.bottom - px(3);
+            FillRect(dc, &u, g_brAccent);
+        }
+        SetBkMode(dc, TRANSPARENT);
+        const HFONT old = static_cast<HFONT>(SelectObject(dc, selected ? bold : normal));
+        SetTextColor(dc, selected ? kTextMain : kTextDim);
+        RECT tr = r;
+        InflateRect(&tr, -px(8), 0);
+        DrawTextW(dc, text, -1, &tr, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+        SelectObject(dc, old);
+    }
+
     std::wstring GetWndText(HWND h) {
         const int n = GetWindowTextLengthW(h);
         std::wstring s(static_cast<size_t>(n) + 1, L'\0');
@@ -168,16 +296,21 @@ namespace {
         case WM_PAINT: {
             PAINTSTRUCT ps;
             HDC dc = BeginPaint(hwnd, &ps);
-            HBRUSH bg = GetSysColorBrush(COLOR_WINDOW);
-            FillRect(dc, &ps.rcPaint, bg);
+            FillRect(dc, &ps.rcPaint, g_brWindow);
             EndPaint(hwnd, &ps);
             return 0;
         }
         case WM_CTLCOLORSTATIC: {
             HDC dc = reinterpret_cast<HDC>(wParam);
             SetBkMode(dc, TRANSPARENT);
-            SetTextColor(dc, GetSysColor(COLOR_WINDOWTEXT));
-            return reinterpret_cast<LRESULT>(GetSysColorBrush(COLOR_WINDOW));
+            SetTextColor(dc, kTextMain);
+            return reinterpret_cast<LRESULT>(g_brWindow);
+        }
+        case WM_CTLCOLOREDIT: {
+            HDC dc = reinterpret_cast<HDC>(wParam);
+            SetTextColor(dc, kTextMain);
+            SetBkColor(dc, kBgInput);
+            return reinterpret_cast<LRESULT>(g_brInput);
         }
         case WM_DPICHANGED:
             EditItem_Layout(hwnd, HIWORD(wParam), st->font);
@@ -223,12 +356,14 @@ namespace {
         EditItemState st;
         st.item = &item;
         st.font = font;
+        Theme_Create();
         WNDCLASSEXW wc{};
         wc.cbSize = sizeof(wc);
         wc.lpfnWndProc = EditItemProc;
         wc.hInstance = inst;
         wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
         wc.hIcon = LoadIconW(nullptr, IDI_APPLICATION);
+        wc.hbrBackground = g_brWindow;
         wc.lpszClassName = kEditItemClass;
         RegisterClassExW(&wc);   // ERROR_CLASS_ALREADY_EXISTS is fine
 
@@ -238,6 +373,7 @@ namespace {
                                  WS_POPUP | WS_CAPTION | WS_SYSMENU,
                                  CW_USEDEFAULT, CW_USEDEFAULT, S(540), S(300), parent, nullptr, inst, &st);
         if (!h) return false;
+        DarkMode_Window(h);
 
         struct { int id; const wchar_t* label; DWORD style; } defs[] = {
             { IDC_E_NAME,    L"", ES_AUTOHSCROLL },
@@ -264,6 +400,13 @@ namespace {
             WS_CHILD | WS_VISIBLE, 0, 0, 10, 10, h, reinterpret_cast<HMENU>(IDC_E_HINT), inst, nullptr);
         CreateWindowExW(WS_EX_DLGMODALFRAME, L"BUTTON", L"OK", WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_DEFPUSHBUTTON, 0, 0, 10, 10, h, reinterpret_cast<HMENU>(IDC_E_OK), inst, nullptr);
         CreateWindowExW(0, L"BUTTON", L"Cancel", WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON, 0, 0, 10, 10, h, reinterpret_cast<HMENU>(IDC_E_CANCEL), inst, nullptr);
+        for (int id : { IDC_E_NAME, IDC_E_TARGET, IDC_E_ARGS, IDC_E_DIR, IDC_E_ICON, IDC_E_ICONIDX,
+                        IDC_E_BROWSE_TARGET, IDC_E_BROWSE_ICON, IDC_E_OK, IDC_E_CANCEL }) {
+            DarkMode_Apply(GetDlgItem(h, id));
+        }
+        for (HWND e : st.edits) {
+            if (e) SetWindowLongPtrW(e, GWL_EXSTYLE, GetWindowLongPtrW(e, GWL_EXSTYLE) & ~WS_EX_CLIENTEDGE);
+        }
 
         SetWndText(st.edits[0], item.name);
         SetWndText(st.edits[1], item.isSeparator ? L"" : item.targetPath);
@@ -317,6 +460,8 @@ void SettingsWindow::Close() {
     m_tabCtrl = nullptr;
     m_listItems = nullptr;
     if (m_font) { DeleteObject(m_font); m_font = nullptr; }
+    if (m_fontBold && m_fontBold != m_font) { DeleteObject(m_fontBold); }
+    m_fontBold = nullptr;
 }
 
 void SettingsWindow::CreateFont() {
@@ -327,6 +472,11 @@ void SettingsWindow::CreateFont() {
     ncm.lfMessageFont.lfHeight = -MulDiv(9, static_cast<int>(m_dpi), 72);   // 9pt ≈ Segoe UI 9 at 96 dpi
     m_font = CreateFontIndirectW(&ncm.lfMessageFont);
     if (!m_font) m_font = reinterpret_cast<HFONT>(GetStockObject(DEFAULT_GUI_FONT));
+    if (m_fontBold) { DeleteObject(m_fontBold); m_fontBold = nullptr; }
+    LOGFONTW bold = ncm.lfMessageFont;
+    bold.lfWeight = FW_SEMIBOLD;                                              // selected tab label
+    m_fontBold = CreateFontIndirectW(&bold);
+    if (!m_fontBold) m_fontBold = m_font;
 }
 
 HWND SettingsWindow::Create(const wchar_t* cls, const wchar_t* text, DWORD style, DWORD exStyle,
@@ -337,6 +487,12 @@ HWND SettingsWindow::Create(const wchar_t* cls, const wchar_t* text, DWORD style
     if (hwnd) {
         SendMessageW(hwnd, WM_SETFONT, reinterpret_cast<WPARAM>(m_font), TRUE);
         m_controls[static_cast<int>(tab)].push_back(hwnd);
+        // Dark visual style: the checkbox / combo / trackbar / button parts of Explorer's
+        // dark theme (Windows 10 1809+). Labels are painted by WM_CTLCOLORSTATIC instead.
+        if (wcscmp(cls, L"BUTTON") == 0 || wcscmp(cls, L"COMBOBOX") == 0 ||
+            wcscmp(cls, TRACKBAR_CLASSW) == 0) {
+            DarkMode_Apply(hwnd);
+        }
     }
     return hwnd;
 }
@@ -355,6 +511,9 @@ void SettingsWindow::Show(HWND parent, int selectItemIndex) {
         return;
     }
 
+    DarkMode_EnableApp();     // uxtheme "ForceDark" so the controls pick the dark visual style
+    Theme_Create();
+
     INITCOMMONCONTROLSEX icc{};
     icc.dwSize = sizeof(icc);
     icc.dwICC = ICC_TAB_CLASSES | ICC_LISTVIEW_CLASSES | ICC_BAR_CLASSES | ICC_STANDARD_CLASSES;
@@ -367,7 +526,7 @@ void SettingsWindow::Show(HWND parent, int selectItemIndex) {
     wc.hInstance = m_hInstance;
     wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
     wc.hIcon = LoadIconW(nullptr, IDI_APPLICATION);
-    wc.hbrBackground = GetSysColorBrush(COLOR_WINDOW);
+    wc.hbrBackground = g_brWindow;
     wc.lpszClassName = kSettingsClass;
     RegisterClassExW(&wc);
 
@@ -390,10 +549,7 @@ void SettingsWindow::Show(HWND parent, int selectItemIndex) {
                              x, y, rc.right - rc.left, rc.bottom - rc.top, parent, nullptr, m_hInstance, this);
     if (!m_hwnd) return;
 
-    if (Platform::SystemUsesLightTheme() == false) {
-        const BOOL dark = TRUE;
-        DwmSetWindowAttribute(m_hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark, sizeof(dark));
-    }
+    DarkMode_Window(m_hwnd);   // dark title bar + dark non-client area
 
     m_items = m_config.Items();
     CreateControls();
@@ -522,9 +678,14 @@ void SettingsWindow::CreateControls() {
     m_chkTooltips = Chk(L"Show the name of the icon under the pointer", X + 5, Y + 134, IDC_CHK_TOOLTIPS, Tab::Effects);
 
     // ---- Items --------------------------------------------------------------
-    m_listItems = Create(WC_LISTVIEWW, L"", LVS_REPORT | LVS_SINGLESEL | LVS_SHOWSELALWAYS | WS_TABSTOP | WS_BORDER,
-                         WS_EX_CLIENTEDGE, X + 5, Y + 5, 575, 262, IDC_LIST_ITEMS, Tab::Items);
+    m_listItems = Create(WC_LISTVIEWW, L"", LVS_REPORT | LVS_SINGLESEL | LVS_SHOWSELALWAYS | WS_TABSTOP,
+                         0, X + 5, Y + 5, 577, 264, IDC_LIST_ITEMS, Tab::Items);
     ListView_SetExtendedListViewStyle(m_listItems, LVS_EX_FULLROWSELECT | LVS_EX_DOUBLEBUFFER | LVS_EX_LABELTIP);
+    ListView_SetBkColor(m_listItems, kBgPanel);
+    ListView_SetTextBkColor(m_listItems, kBgPanel);
+    ListView_SetTextColor(m_listItems, kTextMain);
+    DarkMode_Apply(m_listItems, L"DarkMode_ItemsView");
+    DarkMode_Apply(ListView_GetHeader(m_listItems), L"DarkMode_ItemsView");
     {
         LVCOLUMNW col{};
         col.mask = LVCF_TEXT | LVCF_WIDTH | LVCF_SUBITEM;
@@ -885,15 +1046,25 @@ LRESULT SettingsWindow::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
     case WM_PAINT: {
         PAINTSTRUCT ps;
         HDC dc = BeginPaint(m_hwnd, &ps);
-        FillRect(dc, &ps.rcPaint, GetSysColorBrush(COLOR_WINDOW));
+        FillRect(dc, &ps.rcPaint, g_brWindow);
         EndPaint(m_hwnd, &ps);
         return 0;
     }
     case WM_CTLCOLORSTATIC: {
         HDC dc = reinterpret_cast<HDC>(wParam);
         SetBkMode(dc, TRANSPARENT);
-        SetTextColor(dc, GetSysColor(COLOR_WINDOWTEXT));
-        return reinterpret_cast<LRESULT>(GetSysColorBrush(COLOR_WINDOW));
+        SetTextColor(dc, kTextMain);
+        // labels inside the tab page sit on the card, the path label under it on the window
+        const HWND ctrl = reinterpret_cast<HWND>(lParam);
+        SetTextColor(dc, ctrl == m_lblPath ? kTextDim : kTextMain);
+        return reinterpret_cast<LRESULT>(ctrl == m_lblPath ? g_brWindow : g_brPanel);
+    }
+    case WM_CTLCOLOREDIT: {
+        HDC dc = reinterpret_cast<HDC>(wParam);
+        SetBkMode(dc, TRANSPARENT);
+        SetTextColor(dc, kTextMain);
+        SetBkColor(dc, kBgInput);
+        return reinterpret_cast<LRESULT>(g_brInput);
     }
     case WM_DPICHANGED: {
         // Rebuild every control for the new DPI. Unsaved control edits are discarded
@@ -910,6 +1081,20 @@ LRESULT SettingsWindow::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
     }
     case WM_NOTIFY: {
         auto* nmhdr = reinterpret_cast<NMHDR*>(lParam);
+        if (nmhdr->idFrom == IDC_TAB && nmhdr->code == NM_CUSTOMDRAW) {
+            auto* cd = reinterpret_cast<NMCUSTOMDRAW*>(lParam);
+            switch (cd->dwDrawStage) {
+            case CDDS_PREPAINT:
+                PaintTabPageCard(m_tabCtrl, cd->hdc, cd->rc);
+                return CDRF_NOTIFYITEMDRAW;
+            case CDDS_ITEMPREPAINT:
+                PaintTabItem(m_tabCtrl, cd->hdc, static_cast<int>(cd->dwItemSpec), cd->rc,
+                             cd->uItemState, m_font, m_fontBold);
+                return CDRF_SKIPDEFAULT;
+            default:
+                return CDRF_DODEFAULT;
+            }
+        }
         if (nmhdr->idFrom == IDC_TAB && nmhdr->code == TCN_SELCHANGE) {
             ShowTab(static_cast<Tab>(std::clamp(TabCtrl_GetCurSel(m_tabCtrl), 0, TabCount - 1)));
             return 0;
