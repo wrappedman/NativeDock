@@ -33,6 +33,7 @@ namespace {
     constexpr UINT_PTR TIMER_REPOSITION = 6;
     constexpr UINT_PTR TIMER_CURSOR = 8;
     constexpr UINT_PTR TIMER_DIAG = 9;      // one-shot: "window created but nothing drawn" check
+    constexpr UINT_PTR TIMER_CLOCK = 10;    // redraws the dock when the clock & date entry changes
 
     constexpr UINT ID_OPEN = 41001;
     constexpr UINT ID_CHANGE_ICON = 41002;
@@ -445,6 +446,9 @@ LRESULT DockWindow::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
         case TIMER_ANIM:
             Tick();
             return 0;
+        case TIMER_CLOCK:
+            StartAnimTimer();                // one frame: the clock & date entry may have changed
+            return 0;
         case TIMER_PROCESS: {
             const int before = m_model.Count();
             m_procMon.Refresh();
@@ -642,6 +646,7 @@ void DockWindow::ApplySettings() {
     RebuildModel();
     m_renderer->SetDark(IsDarkTheme());
     m_renderer->SetBlur(m_config.Settings().backgroundBlur && m_composed && m_accentAvailable && !m_layered);
+    UpdateClockTimer();
     UpdateTaskbarVisibility();
     UpdateProcessTimer();
     UpdatePositionAndSize();
@@ -769,6 +774,24 @@ void DockWindow::StartAnimTimer() {
         m_lastTick = GetTickCount();
         SetTimer(m_hwnd, TIMER_ANIM, 16, nullptr);
         m_animTimerActive = true;
+    }
+}
+
+// The dock only renders while something animates, so a clock on the dock would freeze. A slow
+// timer forces one frame every few seconds; the renderer reformats the time only when the
+// minute changes.
+void DockWindow::UpdateClockTimer() {
+    bool hasClock = false;
+    for (const auto& it : m_config.Items()) {
+        if (_wcsicmp(it.targetPath.c_str(), L"special:clock") == 0) { hasClock = true; break; }
+    }
+    if (!m_hwnd) return;
+    if (hasClock && !m_clockTimerActive) {
+        SetTimer(m_hwnd, TIMER_CLOCK, 5000, nullptr);
+        m_clockTimerActive = true;
+    } else if (!hasClock && m_clockTimerActive) {
+        KillTimer(m_hwnd, TIMER_CLOCK);
+        m_clockTimerActive = false;
     }
 }
 

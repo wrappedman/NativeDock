@@ -46,7 +46,7 @@ std::wstring ResolveSpecial(const std::wstring& name) {
     // "special:<name>" -> concrete launchable target. Only a few names are truly special;
     // the rest map to a System32 executable.
     std::wstring n = ToLower(name);
-    if (n == L"start" || n == L"showdesktop") return L"special:" + n;
+    if (n == L"start" || n == L"showdesktop" || n == L"clock") return L"special:" + n;
     if (n == L"explorer") return WindowsDirectory() + L"\\explorer.exe";
     const std::wstring sys = SystemDirectory();
     if (n == L"taskmgr")    return sys + L"\\taskmgr.exe";
@@ -220,7 +220,7 @@ bool ShortcutManager::TargetExists(const DockItemConfig& item) {
         return attrs != INVALID_FILE_ATTRIBUTES;
     }
     case TargetKind::Special:
-        return t.data == L"start" || t.data == L"showdesktop";
+        return t.data == L"start" || t.data == L"showdesktop" || t.data == L"clock";   // drawn by the dock
     case TargetKind::Unknown:
         return false;
     default:
@@ -273,6 +273,7 @@ bool ShortcutManager::LaunchItem(const DockItemConfig& item, const std::vector<s
     case TargetKind::Special:
         if (t.data == L"start") { Platform::OpenStartMenu(); return true; }
         if (t.data == L"showdesktop") { Platform::ToggleShowDesktop(); return true; }
+        if (t.data == L"clock") { sei.lpFile = L"ms-clock:"; break; }   // the Windows Clock app
         sei.lpFile = t.data.c_str();
         break;
     default:

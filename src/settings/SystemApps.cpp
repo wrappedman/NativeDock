@@ -5,6 +5,7 @@ namespace NativeDock {
 const SystemApp kSystemApps[] = {
     { L"Start Menu",           L"special:start" },
     { L"Show Desktop",         L"special:showdesktop" },
+    { L"Clock & Date",         L"special:clock" },
     { L"Settings",             L"ms-settings:" },
     { L"File Explorer",        L"special:explorer" },
     { L"This PC",              L"shell:MyComputerFolder" },

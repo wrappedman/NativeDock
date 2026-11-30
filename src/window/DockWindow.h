@@ -118,6 +118,8 @@ private:
     bool m_visible = false;
     bool m_trackingMouse = false;
     bool m_animTimerActive = false;
+    bool m_clockTimerActive = false;   // keeps the clock & date entry fresh while the dock idles
+    void UpdateClockTimer();
     bool m_menuOpen = false;
     bool m_oleDragging = false;
     bool m_manuallyHidden = false;

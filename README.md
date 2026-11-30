@@ -21,6 +21,9 @@ A macOS-style application dock for Windows 10/11 — written in C++17 with Win32
 - **Built-in Windows items**: Start Menu, Show Desktop, Settings, This PC, Recycle Bin, Network,
   Control Panel, Store apps (Notepad, Calculator, Terminal, …), Edge, Task Manager and more
   (tray menu → *Add Windows App*).
+- **Clock & Date entry**: a live box on the dock showing the time and the date in the user's
+  locale (hand-drawn by the dock, refreshed on the minute; hovering it shows the full date,
+  clicking it opens the Windows Clock app). Add it like any other Windows item.
 - **Bottom / Left / Right** placement on any monitor, left/center/right alignment, auto-hide with a
   configurable delay, optional taskbar hiding, always-on-top, per-monitor DPI aware (V2).
 - Settings dialog (General / Appearance / Effects / Dock Items) with **live preview**: every toggle,

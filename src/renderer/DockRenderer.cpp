@@ -250,7 +250,8 @@ bool DockRenderer::PresentLayered() {
                     static_cast<const unsigned char*>(mapped.pData) + static_cast<size_t>(y) * mapped.RowPitch, rowBytes);
     }
     m_d3dCtx->Unmap(m_layerStaging.Get(), 0);
-    DrawTooltipGdi();                      // DirectWrite glyphs cannot be trusted on this path
+    DrawClockGdi();                        // DirectWrite glyphs cannot be trusted on this path
+    DrawTooltipGdi();
 
     SIZE size{ static_cast<LONG>(m_width), static_cast<LONG>(m_height) };
     POINT src{ 0, 0 };
@@ -517,6 +518,7 @@ bool DockRenderer::CreateTargetBitmap() {
 
 void DockRenderer::DiscardDeviceResources() {
     m_brFill.Reset(); m_brText.Reset(); m_brSeparator.Reset(); m_brDot.Reset(); m_brHighlight.Reset();
+    m_brClockBox.Reset(); m_brClockBorder.Reset();
     m_brShadow.Reset(); m_brStart.Reset(); m_brTile.Reset(); m_brTipBg.Reset(); m_brTipText.Reset();
     m_brBorder.Reset(); m_brIconShadow.Reset();
     m_pillGeo.Reset(); m_pillGeoRadius = -1;
@@ -532,6 +534,9 @@ void DockRenderer::DiscardDeviceResources() {
     m_d3dCtx.Reset();
     if (m_dib) { SelectObject(m_memDc, m_dibOld); DeleteObject(m_dib); m_dib = nullptr; m_dibOld = nullptr; m_dibBits = nullptr; }
     if (m_tipFont) { DeleteObject(m_tipFont); m_tipFont = nullptr; }
+    if (m_clockTimeFont) { DeleteObject(m_clockTimeFont); m_clockTimeFont = nullptr; }
+    if (m_clockDateFont) { DeleteObject(m_clockDateFont); m_clockDateFont = nullptr; }
+    m_clockTimePx = m_clockDatePx = 0;
     m_d2dDevice.Reset();
     m_d3d.Reset();
     m_transparent = m_compositionRequested;   // re-evaluate the alpha path on the next device creation
@@ -621,6 +626,8 @@ void DockRenderer::EnsureBrushes() {
     m_brTile       = solid(D2D1::ColorF(0.27f, 0.44f, 0.82f, 1.0f));
     m_brTipBg      = solid(dark ? D2D1::ColorF(0.12f, 0.12f, 0.14f, 0.86f) : D2D1::ColorF(0.98f, 0.98f, 0.99f, 0.94f));
     m_brTipText    = solid(dark ? D2D1::ColorF(1, 1, 1, 0.96f) : D2D1::ColorF(0.08f, 0.08f, 0.10f, 1.0f));
+    m_brClockBox   = solid(dark ? D2D1::ColorF(1, 1, 1, 0.12f) : D2D1::ColorF(0, 0, 0, 0.07f));
+    m_brClockBorder= solid(dark ? D2D1::ColorF(1, 1, 1, 0.20f) : D2D1::ColorF(0, 0, 0, 0.12f));
 
     D2D1_GRADIENT_STOP shadowStops[2] = {
         D2D1::GradientStop(0.0f, D2D1::ColorF(0, 0, 0, dark ? 0.38f : 0.22f)),
@@ -1216,11 +1223,14 @@ void DockRenderer::Render() {
 
     const float pillStart = m_m.crossStart, pillEnd = pillStart + m_m.pillCross;
     const float anchor = (m_m.growSign > 0) ? pillStart + m_m.pad : pillEnd - m_m.pad;
-    const float dotCross = (m_m.vertical && m_m.right) ? pillStart + m_m.pad * 0.42f : pillEnd - m_m.pad * 0.42f;
+    // The running dot sits in the middle of the gap between the icon and the pill's edge -
+    // not on the edge itself.
+    const float dotCross = (m_m.vertical && m_m.right) ? pillStart + m_m.pad * 0.5f : pillEnd - m_m.pad * 0.5f;
 
     int tooltipEntry = -1;
     float tooltipCenter = 0, tooltipBottom = 0;
     m_tipText.clear();                     // only set again when a tooltip is drawn this frame
+    m_clockRectPx = RECT{};                // ... and the clock box only when a clock is on the dock
 
     for (int i = 0; i < n; ++i) {
         if (i == m_dragEntry) continue;
@@ -1270,7 +1280,9 @@ void DockRenderer::Render() {
         DrawEntry(dc, i, iconRect, L.scale);
 
         if (s.showRunningIndicators && EntryIsRunning(i)) {
-            const float dotR = std::max(2.0f, std::min(3.5f, m_m.iconSize / 16.0f));
+            // macOS keeps it small (about 8% of the icon): dark on a light dock, light on a
+            // dark one (m_brDot follows the theme).
+            const float dotR = std::clamp(m_m.iconSize * 0.045f, 1.4f, 2.6f);
             const D2D1_POINT_2F c = m_m.vertical ? D2D1::Point2F(dotCross, a + drawn * 0.5f) : D2D1::Point2F(a + drawn * 0.5f, dotCross);
             if (m_brDot) dc->FillEllipse(D2D1::Ellipse(c, dotR, dotR), m_brDot.Get());
         }
@@ -1391,6 +1403,10 @@ void DockRenderer::DrawEntry(ID2D1DeviceContext* dc, int i, const D2D1_RECT_F& i
         DrawDesktopGlyph(dc, iconRect);
         return;
     }
+    if (IStartsWith(target, L"special:clock")) {
+        DrawClock(dc, iconRect);          // a live clock & date box instead of an icon
+        return;
+    }
 
     const IconSource src = EntryIconSource(i);
     ID2D1Bitmap1* bmp = nullptr;
@@ -1501,6 +1517,12 @@ void DockRenderer::DrawTooltip(ID2D1DeviceContext* dc, int entry, float alongCen
     if (!s.enableTooltips && !draggingOut) return;
 
     std::wstring text = draggingOut ? L"Remove" : EntryName(entry);
+    if (!draggingOut && IsClockEntry(entry)) {          // hovering the clock shows the full date
+        SYSTEMTIME st{};
+        GetLocalTime(&st);
+        wchar_t buf[128] = { 0 };
+        if (GetDateFormatW(LOCALE_USER_DEFAULT, 0, &st, nullptr, buf, 128) > 0) text = buf;
+    }
     if (text.empty()) return;
 
     if (m_presentation == Presentation::Layered) {
@@ -1596,6 +1618,169 @@ void DockRenderer::DrawTooltipGdi() {
         }
     }
     if (bg) DeleteObject(bg);
+    if (rgn) DeleteObject(rgn);
+}
+
+// ---------------------------------------------------------------------------
+// Clock & date entry ("special:clock")
+// ---------------------------------------------------------------------------
+bool DockRenderer::IsClockEntry(int i) const {
+    if (!m_model || !m_model->IsValid(i)) return false;
+    const DockEntry& e = m_model->At(i);
+    if (e.kind != DockEntryKind::Item) return false;
+    const auto& items = m_config.Items();
+    if (e.itemIndex < 0 || e.itemIndex >= static_cast<int>(items.size())) return false;
+    return _wcsicmp(items[static_cast<size_t>(e.itemIndex)].targetPath.c_str(), L"special:clock") == 0;
+}
+
+void DockRenderer::UpdateClockStrings() {
+    SYSTEMTIME st{};
+    GetLocalTime(&st);
+    const int stamp = static_cast<int>(st.wDay) * 10000 + static_cast<int>(st.wHour) * 60 + st.wMinute;
+    if (stamp == m_clockStamp) return;
+    m_clockStamp = stamp;
+    wchar_t t[64] = { 0 }, d[64] = { 0 };
+    GetTimeFormatW(LOCALE_USER_DEFAULT, TIME_NOSECONDS, &st, nullptr, t, 64);
+    GetDateFormatW(LOCALE_USER_DEFAULT, DATE_SHORTDATE, &st, nullptr, d, 64);
+    m_clockTime = t;
+    m_clockDate = d;
+}
+
+void DockRenderer::EnsureClockFormats() {
+    const float iconSize = m_m.iconSize;
+    if (m_clockTimeFormat && m_clockDateFormat && std::fabs(m_clockFormatSize - iconSize) < 0.01f) return;
+    m_clockFormatSize = iconSize;
+    m_clockTimeFormat.Reset();
+    m_clockDateFormat.Reset();
+    m_dwrite->CreateTextFormat(L"Segoe UI", nullptr, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_FONT_STYLE_NORMAL,
+                               DWRITE_FONT_STRETCH_NORMAL, std::max(6.0f, iconSize * 0.30f), L"en-US",
+                               m_clockTimeFormat.GetAddressOf());
+    m_dwrite->CreateTextFormat(L"Segoe UI", nullptr, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL,
+                               DWRITE_FONT_STRETCH_NORMAL, std::max(5.0f, iconSize * 0.175f), L"en-US",
+                               m_clockDateFormat.GetAddressOf());
+    for (IDWriteTextFormat* f : { m_clockTimeFormat.Get(), m_clockDateFormat.Get() }) {
+        if (!f) continue;
+        f->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+        f->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+        f->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+    }
+}
+
+void DockRenderer::DrawClock(ID2D1DeviceContext* dc, const D2D1_RECT_F& iconRect) {
+    UpdateClockStrings();
+    const float w = iconRect.right - iconRect.left, h = iconRect.bottom - iconRect.top;
+    const float inset = std::min(w, h) * 0.02f;
+    const D2D1_RECT_F box{ iconRect.left + inset, iconRect.top + inset, iconRect.right - inset, iconRect.bottom - inset };
+    const float radius = std::min(w, h) * 0.22f;
+
+    if (m_presentation == Presentation::Layered) {
+        // Only the geometry is needed here: box and text are painted with GDI into the DIB by
+        // PresentLayered -> DrawClockGdi (DirectWrite glyphs do not show up on this path).
+        m_clockRectPx.left   = Px(box.left, m_dpi);
+        m_clockRectPx.top    = Px(box.top, m_dpi);
+        m_clockRectPx.right  = Px(box.right, m_dpi);
+        m_clockRectPx.bottom = Px(box.bottom, m_dpi);
+        return;
+    }
+
+    EnsureClockFormats();
+    if (m_brClockBox)    dc->FillRoundedRectangle(D2D1::RoundedRect(box, radius, radius), m_brClockBox.Get());
+    if (m_brClockBorder) dc->DrawRoundedRectangle(D2D1::RoundedRect(box, radius, radius), m_brClockBorder.Get(), 1.0f);
+
+    const float top = box.top + h * 0.05f;
+    const float mid = box.top + h * 0.54f;
+    const float bottom = box.bottom - h * 0.05f;
+    ComPtr<IDWriteTextLayout> tl, dl;
+    if (m_clockTimeFormat && SUCCEEDED(m_dwrite->CreateTextLayout(m_clockTime.c_str(), static_cast<UINT32>(m_clockTime.size()),
+                                                                 m_clockTimeFormat.Get(), w, mid - top, tl.GetAddressOf()))) {
+        dc->DrawTextLayout(D2D1::Point2F(box.left, top), tl.Get(), m_brTipText.Get(), D2D1_DRAW_TEXT_OPTIONS_NONE);
+    }
+    if (m_clockDateFormat && SUCCEEDED(m_dwrite->CreateTextLayout(m_clockDate.c_str(), static_cast<UINT32>(m_clockDate.size()),
+                                                                 m_clockDateFormat.Get(), w, bottom - mid, dl.GetAddressOf()))) {
+        dc->DrawTextLayout(D2D1::Point2F(box.left, mid), dl.Get(), m_brTipText.Get(), D2D1_DRAW_TEXT_OPTIONS_NONE);
+    }
+}
+
+// Layered path: the box is composited per pixel (so it stays translucent like the Direct2D
+// version) and the two labels are painted with GDI on top. GDI writes alpha = 0 into a 32-bit
+// DIB, therefore every pixel it touched is made opaque afterwards - which is exactly what the
+// glyph pixels should be.
+void DockRenderer::DrawClockGdi() {
+    if (m_clockTime.empty() || !m_memDc || !m_dibBits) return;
+    const RECT r = m_clockRectPx;
+    const int w = r.right - r.left, h = r.bottom - r.top;
+    if (w < 10 || h < 10) return;
+
+    const int timePx = std::max(8, static_cast<int>(h * 0.30f));
+    const int datePx = std::max(6, static_cast<int>(h * 0.175f));
+    if (!m_clockTimeFont || m_clockTimePx != timePx || m_clockDatePx != datePx) {
+        if (m_clockTimeFont) { DeleteObject(m_clockTimeFont); m_clockTimeFont = nullptr; }
+        if (m_clockDateFont) { DeleteObject(m_clockDateFont); m_clockDateFont = nullptr; }
+        LOGFONTW lf{};
+        lf.lfWeight = FW_SEMIBOLD;
+        lf.lfQuality = ANTIALIASED_QUALITY;
+        wcscpy(lf.lfFaceName, L"Segoe UI");
+        lf.lfHeight = -timePx;
+        m_clockTimeFont = CreateFontIndirectW(&lf);
+        lf.lfWeight = FW_NORMAL;
+        lf.lfHeight = -datePx;
+        m_clockDateFont = CreateFontIndirectW(&lf);
+        m_clockTimePx = timePx;
+        m_clockDatePx = datePx;
+    }
+
+    const int radius = std::max(3, static_cast<int>(std::min(w, h) * 0.22f));
+    HRGN rgn = CreateRoundRectRgn(r.left, r.top, r.right + 1, r.bottom + 1, radius * 2, radius * 2);
+    const LONG x0 = std::max<LONG>(0, r.left), x1 = std::min<LONG>(r.right, static_cast<LONG>(m_width));
+    const LONG y0 = std::max<LONG>(0, r.top),  y1 = std::min<LONG>(r.bottom, static_cast<LONG>(m_height));
+    if (x1 <= x0 || y1 <= y0) { if (rgn) DeleteObject(rgn); return; }
+
+    // 1. translucent panel, composited "over" what Direct2D already rendered
+    const float a = m_dark ? 0.12f : 0.07f;
+    const float pr = m_dark ? 1.0f : 0.0f, pg = m_dark ? 1.0f : 0.0f, pb = m_dark ? 1.0f : 0.0f;
+    std::vector<unsigned char> before(static_cast<size_t>(x1 - x0) * static_cast<size_t>(y1 - y0) * 4u);
+    for (LONG y = y0; y < y1; ++y) {
+        unsigned char* row = m_dibBits + static_cast<size_t>(y) * m_width * 4u;
+        unsigned char* snap = before.data() + static_cast<size_t>(y - y0) * static_cast<size_t>(x1 - x0) * 4u;
+        for (LONG x = x0; x < x1; ++x) {
+            unsigned char* px = row + static_cast<size_t>(x) * 4u;
+            snap[0] = px[0]; snap[1] = px[1]; snap[2] = px[2]; snap[3] = px[3];
+            snap += 4;
+            if (rgn && !PtInRegion(rgn, static_cast<int>(x), static_cast<int>(y))) continue;
+            const float dstA = px[3] / 255.0f;
+            px[0] = static_cast<unsigned char>(pb * a + (px[0] / 255.0f) * (1.0f - a) * 255.0f);
+            px[1] = static_cast<unsigned char>(pg * a + (px[1] / 255.0f) * (1.0f - a) * 255.0f);
+            px[2] = static_cast<unsigned char>(pr * a + (px[2] / 255.0f) * (1.0f - a) * 255.0f);
+            px[3] = static_cast<unsigned char>((a + dstA * (1.0f - a)) * 255.0f);
+        }
+    }
+
+    // 2. labels with GDI, clipped to the rounded box
+    const int saved = SaveDC(m_memDc);
+    if (rgn) SelectClipRgn(m_memDc, rgn);
+    SetBkMode(m_memDc, TRANSPARENT);
+    SetTextColor(m_memDc, m_dark ? RGB(246, 246, 249) : RGB(28, 28, 32));
+    HFONT tf = m_clockTimeFont ? m_clockTimeFont : static_cast<HFONT>(GetStockObject(DEFAULT_GUI_FONT));
+    HFONT df = m_clockDateFont ? m_clockDateFont : static_cast<HFONT>(GetStockObject(DEFAULT_GUI_FONT));
+    const int mid = r.top + (h * 54) / 100;
+    RECT tr{ r.left, r.top + (h * 5) / 100, r.right, mid };
+    RECT dr{ r.left, mid, r.right, r.bottom - (h * 5) / 100 };
+    const HGDIOBJ oldFont = SelectObject(m_memDc, tf);
+    DrawTextW(m_memDc, m_clockTime.c_str(), -1, &tr, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
+    SelectObject(m_memDc, df);
+    DrawTextW(m_memDc, m_clockDate.c_str(), -1, &dr, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
+    SelectObject(m_memDc, oldFont);
+    RestoreDC(m_memDc, saved);
+
+    // 3. everything GDI changed becomes opaque (premultiplied colour, full alpha)
+    for (LONG y = y0; y < y1; ++y) {
+        unsigned char* row = m_dibBits + static_cast<size_t>(y) * m_width * 4u;
+        const unsigned char* snap = before.data() + static_cast<size_t>(y - y0) * static_cast<size_t>(x1 - x0) * 4u;
+        for (LONG x = x0; x < x1; ++x, snap += 4) {
+            unsigned char* px = row + static_cast<size_t>(x) * 4u;
+            if (px[0] != snap[0] || px[1] != snap[1] || px[2] != snap[2]) px[3] = 255;
+        }
+    }
     if (rgn) DeleteObject(rgn);
 }
 

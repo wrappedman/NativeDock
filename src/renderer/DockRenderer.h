@@ -211,6 +211,20 @@ private:
     // Layered presentation: the tooltip is painted with GDI into the DIB, because DirectWrite
     // glyphs do not reach the screen on the drivers that end up on this path at all.
     void DrawTooltipGdi();
+    // "special:clock": a live clock & date box drawn by the dock instead of an icon
+    bool  IsClockEntry(int i) const;
+    void  DrawClock(ID2D1DeviceContext* dc, const D2D1_RECT_F& iconRect);
+    void  DrawClockGdi();                      // layered path: painted into the DIB with GDI
+    void  EnsureClockFormats();
+    void  UpdateClockStrings();
+    RECT m_clockRectPx{};
+    std::wstring m_clockTime, m_clockDate;
+    int  m_clockStamp = -1;                    // hour*60+minute+day*10000: reformat only when it changes
+    float m_clockFormatSize = -1.0f;
+    ComPtr<IDWriteTextFormat> m_clockTimeFormat, m_clockDateFormat;
+    ComPtr<ID2D1SolidColorBrush> m_brClockBox, m_brClockBorder;
+    HFONT m_clockTimeFont = nullptr, m_clockDateFont = nullptr;
+    int m_clockTimePx = 0, m_clockDatePx = 0;
     RECT m_tipRectPx{};
     std::wstring m_tipText;
     HFONT m_tipFont = nullptr;
