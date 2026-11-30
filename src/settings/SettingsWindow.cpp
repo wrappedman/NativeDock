@@ -26,6 +26,7 @@ namespace {
         IDC_SLD_RADIUS = 1011,
         IDC_SLD_SPACING = 1012,
         IDC_SLD_DOCKLEN = 1019,
+        IDC_SLD_MARGIN = 1020,
         IDC_BTN_BACKUP = 1013,
         IDC_BTN_RESET = 1014,
         IDC_BTN_APPLY = 1015,
@@ -70,7 +71,7 @@ void SettingsWindow::Show(HWND parent) {
         kSettingsClass,
         L"NativeDock Settings",
         WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU,
-        CW_USEDEFAULT, CW_USEDEFAULT, 480, 655,
+        CW_USEDEFAULT, CW_USEDEFAULT, 480, 690,
         parent,
         nullptr,
         m_hInstance,
@@ -162,6 +163,7 @@ void SettingsWindow::CreateControls() {
     addSlider(L"Corner Radius (0-32):", IDC_SLD_RADIUS, 0, 32);
     addSlider(L"Icon Spacing (4-32):", IDC_SLD_SPACING, 4, 32);
     addSlider(L"Dock Length (120-1200):", IDC_SLD_DOCKLEN, 120, 1200);
+    addSlider(L"Edge Margin (0-100):", IDC_SLD_MARGIN, 0, 100);
     y += 8;
 
     // Advanced & Actions
@@ -189,6 +191,7 @@ void SettingsWindow::LoadFromConfig() {
     SendDlgItemMessageW(m_hwnd, IDC_SLD_RADIUS, TBM_SETPOS, TRUE, static_cast<LPARAM>(s.cornerRadius));
     SendDlgItemMessageW(m_hwnd, IDC_SLD_SPACING, TBM_SETPOS, TRUE, static_cast<LPARAM>(s.iconSpacing));
     SendDlgItemMessageW(m_hwnd, IDC_SLD_DOCKLEN, TBM_SETPOS, TRUE, static_cast<LPARAM>(s.minDockLength));
+    SendDlgItemMessageW(m_hwnd, IDC_SLD_MARGIN, TBM_SETPOS, TRUE, static_cast<LPARAM>(s.edgeMargin));
 }
 
 void SettingsWindow::SaveToConfig() {
@@ -213,6 +216,7 @@ void SettingsWindow::SaveToConfig() {
     s.cornerRadius = static_cast<float>(SendDlgItemMessageW(m_hwnd, IDC_SLD_RADIUS, TBM_GETPOS, 0, 0));
     s.iconSpacing = static_cast<float>(SendDlgItemMessageW(m_hwnd, IDC_SLD_SPACING, TBM_GETPOS, 0, 0));
     s.minDockLength = static_cast<float>(SendDlgItemMessageW(m_hwnd, IDC_SLD_DOCKLEN, TBM_GETPOS, 0, 0));
+    s.edgeMargin = static_cast<int>(SendDlgItemMessageW(m_hwnd, IDC_SLD_MARGIN, TBM_GETPOS, 0, 0));
 
     SetStartupWithWindows(s.startWithWindows);
     m_config.Save();

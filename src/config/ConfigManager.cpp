@@ -255,6 +255,7 @@ bool ConfigManager::ParseJson(const std::string& json) {
 
     if (ExtractNumberField(json, "position", num)) m_settings.position = static_cast<DockPosition>(std::clamp(static_cast<int>(num), 0, 2));
     if (ExtractNumberField(json, "alignment", num)) m_settings.alignment = static_cast<DockAlignment>(std::clamp(static_cast<int>(num), 0, 2));
+    if (ExtractNumberField(json, "edgeMargin", num)) m_settings.edgeMargin = static_cast<int>(std::clamp(num, 0.0, 100.0));
     if (ExtractBoolField(json, "autoHide", b)) m_settings.autoHide = b;
     if (ExtractNumberField(json, "revealDelayMs", num)) m_settings.revealDelayMs = static_cast<int>(std::clamp(num, 0.0, 2000.0));
 
@@ -315,6 +316,7 @@ std::string ConfigManager::SerializeJson() const {
     ss << "  \"enableTooltips\": " << (m_settings.enableTooltips ? "true" : "false") << ",\n";
     ss << "  \"position\": " << static_cast<int>(m_settings.position) << ",\n";
     ss << "  \"alignment\": " << static_cast<int>(m_settings.alignment) << ",\n";
+    ss << "  \"edgeMargin\": " << m_settings.edgeMargin << ",\n";
     ss << "  \"autoHide\": " << (m_settings.autoHide ? "true" : "false") << ",\n";
     ss << "  \"revealDelayMs\": " << m_settings.revealDelayMs << ",\n";
     ss << "  \"items\": [\n";

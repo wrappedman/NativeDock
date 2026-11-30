@@ -54,6 +54,7 @@ struct DockSettings {
     // Behavior
     DockPosition position = DockPosition::Bottom;
     DockAlignment alignment = DockAlignment::Center;
+    int edgeMargin = 10;
     bool autoHide = false;
     int revealDelayMs = 250;
 };

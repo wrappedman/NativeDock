@@ -131,7 +131,7 @@ void DockWindow::UpdatePositionAndSize() {
 
     int width = static_cast<int>(m_renderer->GetDesiredWidth(dpiScale));
     int height = static_cast<int>(m_renderer->GetDesiredHeight(dpiScale));
-    int margin = static_cast<int>(kBottomMargin * dpiScale);
+    int margin = static_cast<int>(s.edgeMargin * dpiScale);
 
     RECT rc = DisplayManager::CalculateDockRect(
         mon, width, height, s.position, s.alignment, margin
