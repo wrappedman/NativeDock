@@ -167,6 +167,10 @@ bool DockWindow::Create() {
 
     ND_STEP(L"DockRenderer::Initialize (D2D + DirectWrite factories)");
     m_renderer->SetTransparentWindow(m_composed);
+    m_renderer->SetPreferredSwapChain(m_renderMode);
+    if (m_renderMode != DockRenderer::SwapChainMode::Auto) {
+        ND_LOGI(std::wstring(L"swap chain path forced by --render: ") + DockRenderer::SwapChainModeName(m_renderMode));
+    }
     if (!m_renderer->Initialize(m_hwnd)) {
         m_startupError = L"DockRenderer::Initialize: " + m_renderer->LastError();
         ND_LOGE(m_startupError);
@@ -676,6 +680,7 @@ namespace {
 void DockWindow::UpdateDwmBlur() {
     if (!m_hwnd || !m_renderer) return;
     bool want = m_config.Settings().backgroundBlur && m_composed && m_accentAvailable &&
+               m_renderer->Transparent() &&                 // no blur behind an opaque fallback window
                !m_anim.IsHiddenTarget() && m_anim.HideOffset() < 0.01f;
 
     // Switch the accent policy on/off only when the state changes.

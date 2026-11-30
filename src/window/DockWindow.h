@@ -31,6 +31,8 @@ public:
     HWND GetHwnd() const { return m_hwnd; }
     // --safe: opaque window, no blur, no click-through, no auto-hide (isolates compositing issues).
     void SetSafeMode(bool on) { m_safeMode = on; }
+    // --render=<mode>: force a swap chain path (auto|hwnd|discard|dcomp|opaque).
+    void SetPreferredSwapChain(DockRenderer::SwapChainMode mode) { m_renderMode = mode; }
     // Why Create() failed (shown by ApplicationCore next to the log path).
     const std::wstring& StartupError() const { return m_startupError; }
     bool PreTranslateMessage(const MSG& msg);
@@ -121,6 +123,7 @@ private:
     bool m_manuallyHidden = false;
     bool m_taskbarHiddenByUs = false;
     bool m_safeMode = false;         // --safe (see SetSafeMode)
+    DockRenderer::SwapChainMode m_renderMode = DockRenderer::SwapChainMode::Auto;   // --render
     std::wstring m_startupError;     // failure text of the last Create() attempt
     bool m_composed = true;          // DWM composition enabled (per-pixel alpha available)
     bool m_blurApplied = false;      // accent blur currently switched on for the window

@@ -48,6 +48,7 @@ the first time, then builds `build\bin\NativeDock.exe`.
 |-----------------|---------------------------------------------------------|
 | `--config <dir>`| Use `<dir>` instead of `%LOCALAPPDATA%\NativeDock`      |
 | `--safe`        | Diagnostic mode: opaque window, no blur / click-through / auto-hide |
+| `--render <m>`  | Force the swap chain path: `auto` (default), `hwnd`, `discard`, `dcomp`, `opaque` |
 | `--exit`        | Ask the running instance to quit                        |
 | `--help`        | Show the usage message                                  |
 
@@ -63,6 +64,11 @@ Send that file when reporting a problem.
 
 * `NativeDock.exe --safe` draws an opaque window without blur, click-through or auto-hide. If the dock
   appears in this mode but not normally, the per-pixel-alpha compositing path is at fault.
+* The swap chain is created with per-pixel alpha by trying, in order: a flip-sequential HWND swap
+  chain, a flip-discard HWND swap chain, a DirectComposition visual (`CreateSwapChainForComposition`,
+  the path XAML/Chromium use), and finally an opaque window. Each attempt is logged
+  (`swap chain created (<mode>)` / `swap chain <mode> failed (0x…)`); some old Intel drivers reject
+  the first two with `DXGI_ERROR_INVALID_CALL`. `--render=<mode>` forces one path for testing.
 
 ### Unit tests (any host)
 

@@ -34,6 +34,7 @@ private:
     std::wstring m_configDir;
     bool m_exitRunning = false;
     bool m_safeMode = false;      // --safe: opaque window, no blur/click-through/auto-hide
+    std::wstring m_renderMode;    // --render=<auto|hwnd|discard|dcomp|opaque>
     bool m_comInitialized = false;
     HANDLE m_mutex = nullptr;
     std::unique_ptr<ConfigManager> m_config;

@@ -14,6 +14,12 @@
 #include <string>
 #include <vector>
 
+// DirectComposition: dcomp.h is only included by DockRenderer.cpp, here the names suffice.
+// Declared at global scope, where dcomp.h defines them (IDCompositionDevice etc. are C structs).
+struct IDCompositionDevice;
+struct IDCompositionTarget;
+struct IDCompositionVisual;
+
 namespace NativeDock {
 
 using Microsoft::WRL::ComPtr;
@@ -43,7 +49,18 @@ public:
     void SetDark(bool dark) { if (m_dark != dark) { m_dark = dark; m_brushesDirty = true; m_shadowDirty = true; } }
     // Per-pixel alpha needs DWM composition; without it (e.g. a classic-theme / no-DWM session)
     // the swap chain is created opaque and the window is painted with a solid background.
-    void SetTransparentWindow(bool on) { m_transparent = on; }
+    void SetTransparentWindow(bool on) { m_transparent = on; m_compositionRequested = on; }
+    // Per-pixel alpha actually in use (false after an opaque fallback, see SwapChainMode).
+    bool Transparent() const { return m_transparent; }
+
+    // How the swap chain is presented. The dock tries the per-pixel-alpha paths in order and
+    // falls back to an opaque window when the GPU/driver rejects them (seen on old Intel
+    // drivers with CreateSwapChainForHwnd + DXGI_ALPHA_MODE_PREMULTIPLIED -> DXGI_ERROR_INVALID_CALL).
+    enum class SwapChainMode { Auto, HwndSequential, HwndDiscard, Composition, Opaque };
+    static bool ParseSwapChainMode(const wchar_t* name, SwapChainMode& out);
+    static const wchar_t* SwapChainModeName(SwapChainMode mode);
+    void SetPreferredSwapChain(SwapChainMode mode) { m_preferredMode = mode; }
+    SwapChainMode ActiveSwapChainMode() const { return m_activeMode; }
 
     // Diagnostics: first error that stopped rendering, and whether a frame was ever presented.
     bool FramePresented() const { return m_frames > 0; }
@@ -111,6 +128,10 @@ private:
 
     // Device
     bool CreateDeviceResources();
+    bool CreateSwapChainWithFallback(IDXGIFactory2* factory);
+    bool TrySwapChain(IDXGIFactory2* factory, SwapChainMode mode);
+    bool AttachCompositionVisual();
+    void ReleaseComposition();
     void DiscardDeviceResources();
     bool Fail(const wchar_t* what, HRESULT hr);
     bool CreateTargetBitmap();
@@ -149,6 +170,7 @@ private:
     UINT m_dpi = 96;
     UINT m_frames = 0;
     bool m_transparent = true;
+    bool m_compositionRequested = true;   // what the window asked for (restored after a device loss)
     std::wstring m_lastError;
     bool m_dark = true;
     bool m_brushesDirty = true;
@@ -165,6 +187,14 @@ private:
     ComPtr<ID3D11Device> m_d3d;
     ComPtr<ID2D1Device> m_d2dDevice;
     ComPtr<IDXGISwapChain1> m_swapChain;
+    // DirectComposition tree for a composition swap chain (raw pointers: dcomp.h is only
+    // included by DockRenderer.cpp, so the types cannot be put into ComPtr here).
+    IDCompositionDevice*  m_dcomp = nullptr;
+    IDCompositionTarget* m_dcompTarget = nullptr;
+    IDCompositionVisual* m_dcompVisual = nullptr;
+    SwapChainMode m_preferredMode = SwapChainMode::Auto;   // --render=<mode>
+    SwapChainMode m_activeMode = SwapChainMode::Auto;      // what worked last time (device loss)
+    ULONGLONG m_deviceRetryTick = 0;                        // back-off after a failed device creation
     ComPtr<ID2D1DeviceContext> m_dc;
     ComPtr<ID2D1Bitmap1> m_target;
     ComPtr<ID2D1PathGeometry> m_pillGeo;

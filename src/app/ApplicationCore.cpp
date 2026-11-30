@@ -4,6 +4,7 @@
 #include "util/Logger.h"
 #include "util/Platform.h"
 #include "util/StringUtils.h"
+#include "renderer/DockRenderer.h"
 #include "window/DockWindow.h"
 
 #include <ole2.h>
@@ -48,6 +49,7 @@ int ApplicationCore::Usage() {
         L"Usage: NativeDock.exe [options]\n\n"
         L"  --config <dir>   use <dir> instead of %LOCALAPPDATA%\\NativeDock\n"
         L"  --safe           diagnostic mode: opaque window, no blur / click-through / auto-hide\n"
+        L"  --render <mode>  force the swap chain path: auto (default), hwnd, discard, dcomp, opaque\n"
         L"  --exit           ask the running instance to quit\n"
         L"  --help           show this message\n\n"
         L"Troubleshooting: nativedock.log is written next to NativeDock.exe.",
@@ -68,6 +70,10 @@ bool ApplicationCore::ParseArguments() {
             m_configDir = ExpandEnv(argv[++i]);
         } else if (a == L"--safe" || a == L"-safe") {
             m_safeMode = true;
+        } else if ((a == L"--render" || a == L"-render") && i + 1 < argc) {
+            m_renderMode = argv[++i];
+        } else if (a.rfind(L"--render=", 0) == 0) {
+            m_renderMode = a.substr(9);
         } else if (a == L"--help" || a == L"-h" || a == L"/?") {
             LocalFree(argv);
             Usage();
@@ -134,6 +140,14 @@ bool ApplicationCore::Initialize() {
     ND_STEP(L"DockWindow::Create");
     m_dockWindow = std::make_unique<DockWindow>(m_hInstance, *m_config);
     m_dockWindow->SetSafeMode(m_safeMode);
+    if (!m_renderMode.empty()) {
+        DockRenderer::SwapChainMode mode = DockRenderer::SwapChainMode::Auto;
+        if (DockRenderer::ParseSwapChainMode(m_renderMode.c_str(), mode)) {
+            m_dockWindow->SetPreferredSwapChain(mode);
+        } else {
+            ND_LOGW(L"unknown --render mode '" + m_renderMode + L"' (use auto, hwnd, discard, dcomp or opaque)");
+        }
+    }
     if (!m_dockWindow->Create()) {
         const std::wstring detail = m_dockWindow->StartupError();
         MessageBoxW(nullptr,

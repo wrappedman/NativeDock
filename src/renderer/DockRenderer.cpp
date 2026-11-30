@@ -6,6 +6,7 @@
 #include "util/Logger.h"
 
 #include <d2d1effects.h>
+#include <dcomp.h>
 #include <algorithm>
 #include <cmath>
 
@@ -137,47 +138,178 @@ bool DockRenderer::CreateDeviceResources() {
         ComPtr<IDXGIAdapter> adapter;
         ComPtr<IDXGIFactory2> factory;
         if (FAILED(m_d3d.As(&dxgiDevice))) return Fail(L"QueryInterface(IDXGIDevice) for the swap chain", E_NOINTERFACE);
-        hr = dxgiDevice->GetAdapter(adapter.GetAddressOf());
+        HRESULT hr = dxgiDevice->GetAdapter(adapter.GetAddressOf());
         if (FAILED(hr)) return Fail(L"IDXGIDevice::GetAdapter", hr);
         hr = adapter->GetParent(__uuidof(IDXGIFactory2), reinterpret_cast<void**>(factory.GetAddressOf()));
         if (FAILED(hr)) return Fail(L"IDXGIAdapter::GetParent(IDXGIFactory2)", hr);
-        DXGI_ADAPTER_DESC ad{};
-        if (SUCCEEDED(adapter->GetDesc(&ad))) {
-            m_adapterName = ad.Description;
-            ND_LOGI(Format(L"adapter: %ls (vendor 0x%04X device 0x%04X), dedicated video memory %u MB",
-                           ad.Description, static_cast<unsigned>(ad.VendorId), static_cast<unsigned>(ad.DeviceId),
-                           static_cast<unsigned>(ad.DedicatedVideoMemory / (1024u * 1024u))));
+        if (m_adapterName.empty()) {
+            DXGI_ADAPTER_DESC ad{};
+            if (SUCCEEDED(adapter->GetDesc(&ad))) {
+                m_adapterName = ad.Description;
+                ND_LOGI(Format(L"adapter: %ls (vendor 0x%04X device 0x%04X), dedicated video memory %u MB",
+                               ad.Description, static_cast<unsigned>(ad.VendorId), static_cast<unsigned>(ad.DeviceId),
+                               static_cast<unsigned>(ad.DedicatedVideoMemory / (1024u * 1024u))));
+            }
         }
-
-        DXGI_SWAP_CHAIN_DESC1 desc{};
-        desc.Width = std::max<UINT>(1, m_width);
-        desc.Height = std::max<UINT>(1, m_height);
-        desc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
-        desc.SampleDesc.Count = 1;
-        desc.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
-        desc.BufferCount = 2;
-        desc.SwapEffect = DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL;
-        desc.AlphaMode = m_transparent ? DXGI_ALPHA_MODE_PREMULTIPLIED : DXGI_ALPHA_MODE_IGNORE;
-        desc.Scaling = DXGI_SCALING_NONE;
-
-        hr = factory->CreateSwapChainForHwnd(m_d3d.Get(), m_hwnd, &desc, nullptr, nullptr, m_swapChain.GetAddressOf());
-        if (FAILED(hr)) {
-            ND_LOGE(Format(L"CreateSwapChainForHwnd failed for hwnd=%p exStyle=0x%08lX, requested %ux%u alphaMode=%d effect=%d scaling=%d",
-                           static_cast<void*>(m_hwnd), static_cast<unsigned long>(GetWindowLongPtrW(m_hwnd, GWL_EXSTYLE)),
-                           desc.Width, desc.Height, static_cast<int>(desc.AlphaMode), static_cast<int>(desc.SwapEffect),
-                           static_cast<int>(desc.Scaling)));
-            return Fail(L"IDXGIFactory2::CreateSwapChainForHwnd", hr);
-        }
-        factory->MakeWindowAssociation(m_hwnd, DXGI_MWA_NO_ALT_ENTER);
-        DXGI_SWAP_CHAIN_DESC1 act{};
-        if (SUCCEEDED(m_swapChain->GetDesc1(&act))) {
-            ND_LOGI(Format(L"swap chain created: %ux%u format=%d alphaMode=%d swapEffect=%d scaling=%d buffers=%u",
-                           act.Width, act.Height, static_cast<int>(act.Format), static_cast<int>(act.AlphaMode),
-                           static_cast<int>(act.SwapEffect), static_cast<int>(act.Scaling), act.BufferCount));
-        }
+        if (!CreateSwapChainWithFallback(factory.Get())) return false;
     }
 
     return CreateTargetBitmap();
+}
+
+// ---------------------------------------------------------------------------
+// Swap chain: per-pixel alpha with fallbacks
+// ---------------------------------------------------------------------------
+namespace {
+    // dcomp.dll is loaded lazily: no import library is needed (works with any MinGW-w64).
+    using DCompositionCreateDeviceFn = HRESULT (WINAPI*)(IDXGIDevice*, REFIID, void**);
+    DCompositionCreateDeviceFn GetDCompositionCreateDevice() {
+        const FARPROC proc = GetProcAddress(GetModuleHandleW(L"dcomp.dll"), "DCompositionCreateDevice");
+        return proc ? reinterpret_cast<DCompositionCreateDeviceFn>(reinterpret_cast<void*>(proc)) : nullptr;
+    }
+}
+
+const wchar_t* DockRenderer::SwapChainModeName(SwapChainMode mode) {
+    switch (mode) {
+    case SwapChainMode::HwndSequential: return L"hwnd-flip-sequential";
+    case SwapChainMode::HwndDiscard:    return L"hwnd-flip-discard";
+    case SwapChainMode::Composition:    return L"directcomposition";
+    case SwapChainMode::Opaque:         return L"opaque";
+    default:                            return L"auto";
+    }
+}
+
+bool DockRenderer::ParseSwapChainMode(const wchar_t* name, SwapChainMode& out) {
+    if (!name || !*name || wcscmp(name, L"auto") == 0) { out = SwapChainMode::Auto; return true; }
+    if (wcscmp(name, L"hwnd") == 0 || wcscmp(name, L"sequential") == 0) { out = SwapChainMode::HwndSequential; return true; }
+    if (wcscmp(name, L"discard") == 0)  { out = SwapChainMode::HwndDiscard; return true; }
+    if (wcscmp(name, L"dcomp") == 0 || wcscmp(name, L"composition") == 0) { out = SwapChainMode::Composition; return true; }
+    if (wcscmp(name, L"opaque") == 0)   { out = SwapChainMode::Opaque; return true; }
+    return false;
+}
+
+bool DockRenderer::CreateSwapChainWithFallback(IDXGIFactory2* factory) {
+    using M = SwapChainMode;
+    std::vector<M> order;
+    const auto push = [&](M m) { if (std::find(order.begin(), order.end(), m) == order.end()) order.push_back(m); };
+
+    if (!m_transparent) {
+        order.push_back(M::Opaque);                 // DWM composition off / --safe
+    } else {
+        push(m_activeMode);                         // what worked before a device loss
+        if (m_preferredMode != M::Auto) {
+            push(m_preferredMode);                  // --render=<mode>
+            push(M::Opaque);
+        } else {
+            push(M::HwndSequential);                // per-pixel alpha straight to the window
+            push(M::HwndDiscard);                   //   (Windows 10+ flip-discard variant)
+            push(M::Composition);                   // DirectComposition visual (XAML/Chromium path)
+            push(M::Opaque);                        // last resort: visible, but no transparency
+        }
+    }
+    for (M mode : order) {
+        if (mode == M::Auto) continue;
+        if (mode == M::Opaque) m_transparent = false;   // target bitmap / clear colour follow
+        if (TrySwapChain(factory, mode)) {
+            m_activeMode = mode;
+            if (mode == M::Opaque && m_compositionRequested) {
+                ND_LOGW(L"per-pixel alpha is not available on this GPU/driver - the dock is drawn on an opaque background");
+            }
+            return true;
+        }
+    }
+    return Fail(L"creating a swap chain (all modes failed, see above)", E_FAIL);
+}
+
+bool DockRenderer::TrySwapChain(IDXGIFactory2* factory, SwapChainMode mode) {
+    DXGI_SWAP_CHAIN_DESC1 desc{};
+    desc.Width = std::max<UINT>(1, m_width);
+    desc.Height = std::max<UINT>(1, m_height);
+    desc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+    desc.SampleDesc.Count = 1;
+    desc.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
+    desc.BufferCount = 2;
+    desc.SwapEffect = DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL;
+    desc.AlphaMode = DXGI_ALPHA_MODE_PREMULTIPLIED;
+    desc.Scaling = DXGI_SCALING_NONE;
+    bool composition = false;
+    switch (mode) {
+    case SwapChainMode::HwndSequential: break;
+    case SwapChainMode::HwndDiscard:
+        desc.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
+        desc.Scaling = DXGI_SCALING_STRETCH;
+        break;
+    case SwapChainMode::Composition:
+        composition = true;
+        break;
+    case SwapChainMode::Opaque:
+        desc.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
+        desc.Scaling = DXGI_SCALING_STRETCH;
+        desc.AlphaMode = DXGI_ALPHA_MODE_IGNORE;
+        break;
+    default: return false;
+    }
+
+    m_swapChain.Reset();
+    ReleaseComposition();
+    const HRESULT hr = composition
+        ? factory->CreateSwapChainForComposition(m_d3d.Get(), &desc, nullptr, m_swapChain.GetAddressOf())
+        : factory->CreateSwapChainForHwnd(m_d3d.Get(), m_hwnd, &desc, nullptr, nullptr, m_swapChain.GetAddressOf());
+    if (FAILED(hr)) {
+        m_swapChain.Reset();
+        ND_LOGW(Format(L"swap chain %ls failed (0x%08lX): %ux%u %ls effect=%d scaling=%d alpha=%d, hwnd exStyle=0x%08lX",
+                       SwapChainModeName(mode), static_cast<unsigned long>(hr), desc.Width, desc.Height,
+                       composition ? L"CreateSwapChainForComposition" : L"CreateSwapChainForHwnd",
+                       static_cast<int>(desc.SwapEffect), static_cast<int>(desc.Scaling), static_cast<int>(desc.AlphaMode),
+                       static_cast<unsigned long>(GetWindowLongPtrW(m_hwnd, GWL_EXSTYLE))));
+        return false;
+    }
+    if (composition) {
+        if (!AttachCompositionVisual()) { m_swapChain.Reset(); return false; }
+    } else {
+        factory->MakeWindowAssociation(m_hwnd, DXGI_MWA_NO_ALT_ENTER);
+    }
+    DXGI_SWAP_CHAIN_DESC1 act{};
+    if (SUCCEEDED(m_swapChain->GetDesc1(&act))) {
+        ND_LOGI(Format(L"swap chain created (%ls): %ux%u format=%d alphaMode=%d swapEffect=%d scaling=%d buffers=%u",
+                       SwapChainModeName(mode), act.Width, act.Height, static_cast<int>(act.Format), static_cast<int>(act.AlphaMode),
+                       static_cast<int>(act.SwapEffect), static_cast<int>(act.Scaling), act.BufferCount));
+    } else {
+        ND_LOGI(Format(L"swap chain created (%ls), %ux%u", SwapChainModeName(mode), desc.Width, desc.Height));
+    }
+    return true;
+}
+
+bool DockRenderer::AttachCompositionVisual() {
+    const DCompositionCreateDeviceFn create = GetDCompositionCreateDevice();
+    if (!create) {
+        ND_LOGW(L"dcomp.dll!DCompositionCreateDevice is not available");
+        return false;
+    }
+    ComPtr<IDXGIDevice> dxgiDevice;
+    HRESULT hr = m_d3d.As(&dxgiDevice);
+    if (FAILED(hr)) { ND_LOGHR("QueryInterface(IDXGIDevice) for DirectComposition", hr); return false; }
+    ReleaseComposition();
+    hr = create(dxgiDevice.Get(), __uuidof(IDCompositionDevice), reinterpret_cast<void**>(&m_dcomp));
+    if (FAILED(hr) || !m_dcomp) { ND_LOGHR("DCompositionCreateDevice", hr); return false; }
+    hr = m_dcomp->CreateTargetForHwnd(m_hwnd, TRUE, &m_dcompTarget);
+    if (FAILED(hr)) { ND_LOGHR("IDCompositionDevice::CreateTargetForHwnd", hr); ReleaseComposition(); return false; }
+    hr = m_dcomp->CreateVisual(&m_dcompVisual);
+    if (FAILED(hr)) { ND_LOGHR("IDCompositionDevice::CreateVisual", hr); ReleaseComposition(); return false; }
+    hr = m_dcompVisual->SetContent(m_swapChain.Get());
+    if (FAILED(hr)) { ND_LOGHR("IDCompositionVisual::SetContent", hr); ReleaseComposition(); return false; }
+    hr = m_dcompTarget->SetRoot(m_dcompVisual);
+    if (FAILED(hr)) { ND_LOGHR("IDCompositionTarget::SetRoot", hr); ReleaseComposition(); return false; }
+    hr = m_dcomp->Commit();
+    if (FAILED(hr)) { ND_LOGHR("IDCompositionDevice::Commit", hr); ReleaseComposition(); return false; }
+    ND_LOGI(L"DirectComposition visual attached to the window (per-pixel alpha via DWM)");
+    return true;
+}
+
+void DockRenderer::ReleaseComposition() {
+    if (m_dcompVisual) { m_dcompVisual->Release(); m_dcompVisual = nullptr; }
+    if (m_dcompTarget) { m_dcompTarget->Release(); m_dcompTarget = nullptr; }
+    if (m_dcomp)       { m_dcomp->Release(); m_dcomp = nullptr; }
 }
 
 bool DockRenderer::CreateTargetBitmap() {
@@ -217,8 +349,10 @@ void DockRenderer::DiscardDeviceResources() {
     m_target.Reset();
     m_dc.Reset();
     m_swapChain.Reset();
+    ReleaseComposition();
     m_d2dDevice.Reset();
     m_d3d.Reset();
+    m_transparent = m_compositionRequested;   // re-evaluate the alpha path on the next device creation
     m_brushesDirty = true;
     m_shadowDirty = true;
 }
@@ -778,9 +912,14 @@ bool DockRenderer::EntryIsRunning(int i) const {
 // Drawing
 // ---------------------------------------------------------------------------
 void DockRenderer::Render() {
-    if (!CreateDeviceResources() || !m_dc || !m_target) {
-        if (m_earlyLogs++ < 3) ND_LOGW(L"Render() skipped: no device context / target bitmap (see the errors above)");
-        return;
+    if (!m_dc || !m_target) {
+        if (GetTickCount64() < m_deviceRetryTick) return;   // last attempt failed: retry once a second
+        m_deviceRetryTick = GetTickCount64() + 1000;
+        if (!CreateDeviceResources() || !m_dc || !m_target) {
+            if (m_earlyLogs++ < 3) ND_LOGW(L"Render() skipped: no device context / target bitmap (see the errors above)");
+            return;
+        }
+        m_earlyLogs = 0;
     }
     if (m_width == 0 || m_height == 0) {
         if (m_earlyLogs++ < 3) ND_LOGW(Format(L"Render() skipped: client size is %ux%u", m_width, m_height));
@@ -957,9 +1096,9 @@ std::wstring DockRenderer::Diagnostics() const {
     std::wstring s = L"adapter=" + (m_adapterName.empty() ? std::wstring(L"?") : m_adapterName);
     s += L", d3d=" + std::wstring(m_d3d ? L"ok" : L"none") + L", context=" + std::wstring(m_dc ? L"ok" : L"none") +
          L", target=" + std::wstring(m_target ? L"ok" : L"none") + L", swapChain=" + std::wstring(m_swapChain ? L"ok" : L"none");
-    s += Format(L", back buffer %ux%u, dpi %u, transparent=%ls, fill brush=%ls, entries=%d, lastEndDraw=0x%08lX, lastPresent=0x%08lX",
-                m_width, m_height, m_dpi, m_transparent ? L"yes" : L"no", m_brFill ? L"ok" : L"MISSING",
-                m_model ? m_model->Count() : 0,
+    s += Format(L", back buffer %ux%u, dpi %u, mode=%ls, transparent=%ls, fill brush=%ls, entries=%d, lastEndDraw=0x%08lX, lastPresent=0x%08lX",
+                m_width, m_height, m_dpi, SwapChainModeName(m_activeMode), m_transparent ? L"yes" : L"no",
+                m_brFill ? L"ok" : L"MISSING", m_model ? m_model->Count() : 0,
                 static_cast<unsigned long>(m_lastEndDrawHr), static_cast<unsigned long>(m_lastPresentHr));
     return s;
 }
