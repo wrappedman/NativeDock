@@ -22,7 +22,6 @@ namespace {
     constexpr float kTooltipPadY = 4.0f;
     constexpr float kTooltipGap = 6.0f;
     constexpr float kShadowSigma = 6.0f;
-    constexpr float kBackdropSigma = 18.0f;
     constexpr float kDragScale = 1.08f;
 
     inline float Dip(float px, UINT dpi) { return px * 96.0f / static_cast<float>(dpi); }
@@ -81,7 +80,6 @@ void DockRenderer::NotifyDpiChanged() {
     m_dpi = dpi;
     if (m_dc) m_dc->SetDpi(static_cast<float>(m_dpi), static_cast<float>(m_dpi));
     m_icons.ClearCache();      // bitmaps carry the DPI they were created for
-    m_backdrop.OnDeviceLost();
     m_shadowDirty = true;
     m_pillGeo.Reset();
     m_pillGeoRadius = -1;
@@ -126,9 +124,6 @@ bool DockRenderer::CreateDeviceResources() {
         if (FAILED(hr)) return Fail(L"ID2D1Device::CreateDeviceContext", hr);
         m_dc->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
         m_dc->SetDpi(static_cast<float>(m_dpi), static_cast<float>(m_dpi));
-        m_dc->CreateLayer(nullptr, m_layer.GetAddressOf());
-        m_backdrop.Initialize(m_dc.Get(), m_icons.Wic());
-        m_backdrop.SetSigma(kBackdropSigma);
         m_brushesDirty = true;
         m_shadowDirty = true;
     }
@@ -187,10 +182,8 @@ void DockRenderer::DiscardDeviceResources() {
     m_pillGeo.Reset(); m_pillGeoRadius = -1;
     m_shadowBitmap.Reset(); m_shadowRadius = -1;
     m_tipLayout.Reset(); m_letterLayout.Reset();
-    m_backdrop.OnDeviceLost();
     m_icons.ClearCache();
     m_target.Reset();
-    m_layer.Reset();
     m_dc.Reset();
     m_swapChain.Reset();
     m_d2dDevice.Reset();
@@ -216,7 +209,6 @@ void DockRenderer::Resize(UINT widthPx, UINT heightPx) {
         return;
     }
     CreateTargetBitmap();
-    m_backdrop.OnDeviceLost();   // window geometry changed: recapture lazily
     m_shadowDirty = true;
 }
 
@@ -237,7 +229,7 @@ void DockRenderer::EnsureBrushes() {
     };
 
     float alpha = s.backgroundOpacity;
-    if (s.backgroundBlur && !m_blurAvailable) alpha = std::max(alpha, 0.90f);  // nothing to blur behind: stay readable
+    if (!m_blurEnabled) alpha = std::max(alpha, 0.82f);   // no frosted glass behind: keep the fill readable
     m_brFill = solid(dark ? D2D1::ColorF(0.09f, 0.09f, 0.11f, alpha) : D2D1::ColorF(0.94f, 0.95f, 0.97f, alpha));
 
     D2D1_GRADIENT_STOP stops[2] = {
@@ -623,25 +615,6 @@ DockPlacementPx DockRenderer::GetDesiredSize(UINT dpi, int availableAlongPx) {
     return p;
 }
 
-RECT DockRenderer::PillClientRect() const {
-    const UINT dpi = m_dpi;
-    const float alongStart = kShadow + m_m.baseStart - m_m.pad;
-    const float alongEnd = kShadow + m_m.baseStart + m_m.content + m_m.pad;
-    RECT r{};
-    if (!m_m.vertical) {
-        r.left = Px(alongStart, dpi);
-        r.top = Px(m_m.crossStart, dpi);
-        r.right = Px(alongEnd, dpi);
-        r.bottom = Px(m_m.crossStart + m_m.pillCross, dpi);
-    } else {
-        r.left = Px(m_m.crossStart, dpi);
-        r.top = Px(alongStart, dpi);
-        r.right = Px(m_m.crossStart + m_m.pillCross, dpi);
-        r.bottom = Px(alongEnd, dpi);
-    }
-    return r;
-}
-
 float DockRenderer::AlongFromPoint(float xPx, float yPx) {
     return (m_m.vertical ? Dip(yPx, m_dpi) : Dip(xPx, m_dpi)) - kShadow;
 }
@@ -724,24 +697,6 @@ void DockRenderer::SetDrop(int dropEntry, int insertEntry) {
     m_dropInsert = insertEntry;
 }
 
-void DockRenderer::InvalidateBackdrop() {
-    m_backdrop.OnDeviceLost();
-}
-
-bool DockRenderer::RefreshBackdrop() {
-    if (!m_blurEnabled || !m_dc || m_width == 0 || m_height == 0) return false;
-    if (!m_backdrop.HasImage() && !m_backdrop.BlurredImage()) {
-        if (!m_backdrop.Initialize(m_dc.Get(), m_icons.Wic())) return false;
-        m_backdrop.SetSigma(kBackdropSigma);
-    }
-    RECT r = PillClientRect();
-    const int inflate = Px(kBackdropSigma * 2.5f, m_dpi);
-    r = { r.left - inflate, r.top - inflate, r.right + inflate, r.bottom + inflate };
-    POINT origin{ 0, 0 };
-    ClientToScreen(m_hwnd, &origin);
-    OffsetRect(&r, origin.x, origin.y);
-    return m_backdrop.Capture(r, static_cast<float>(m_dpi));
-}
 
 // ---------------------------------------------------------------------------
 // Entry helpers
@@ -821,6 +776,13 @@ void DockRenderer::Render() {
     POINT origin{ 0, 0 };
     ClientToScreen(m_hwnd, &origin);
     m_origin = origin;
+    {
+        RECT live{};
+        live.left = Px(pill.left, m_dpi);   live.top = Px(pill.top, m_dpi);
+        live.right = Px(pill.right, m_dpi); live.bottom = Px(pill.bottom, m_dpi);
+        m_livePill = live;
+        m_livePillRadiusPx = Px(m_m.radius, m_dpi);
+    }
 
     // The drop shadow is a bitmap rendered into off-screen targets. That must happen *before*
     // BeginDraw: switching targets / nesting BeginDraw inside an active draw block is invalid.
@@ -956,23 +918,6 @@ void DockRenderer::DrawPill(ID2D1DeviceContext* dc, const D2D1_RECT_F& pill, flo
         dc->DrawImage(m_shadowBitmap.Get(), D2D1::Point2F(target.left, target.top),
                       D2D1_INTERPOLATION_MODE_LINEAR, D2D1_COMPOSITE_MODE_SOURCE_OVER);
         (void)source;
-    }
-
-    // Frosted backdrop: the blurred screen content behind the dock, clipped to the pill.
-    if (m_blurEnabled && m_backdrop.HasImage() && m_backdrop.BlurredImage() && m_pillGeo && m_layer) {
-        const RECT& cap = m_backdrop.CapturedRect();
-        D2D1_POINT_2F dest = D2D1::Point2F(Dip(cap.left - m_origin.x, m_dpi), Dip(cap.top - m_origin.y, m_dpi));
-        D2D1_LAYER_PARAMETERS1 lp{};
-        lp.contentBounds = pill;
-        lp.geometricMask = m_pillGeo.Get();
-        lp.maskAntialiasMode = D2D1_ANTIALIAS_MODE_PER_PRIMITIVE;
-        lp.maskTransform = D2D1::IdentityMatrix();
-        lp.opacity = 1.0f;
-        lp.opacityBrush = nullptr;
-        lp.layerOptions = D2D1_LAYER_OPTIONS1_NONE;
-        dc->PushLayer(&lp, m_layer.Get());
-        dc->DrawImage(m_backdrop.BlurredImage(), dest, D2D1_INTERPOLATION_MODE_LINEAR, D2D1_COMPOSITE_MODE_SOURCE_OVER);
-        dc->PopLayer();
     }
 
     if (m_brFill) dc->FillRoundedRectangle(D2D1::RoundedRect(pill, radius, radius), m_brFill.Get());

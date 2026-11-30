@@ -62,6 +62,9 @@ private:
     void UpdateTaskbarVisibility();
     void UpdateProcessTimer();
     void RestoreTaskbarIfNeeded();
+    // Frosted glass: lets DWM blur what is behind the pill (accent blur-behind masked to the
+    // pill region). Re-applied whenever the pill geometry or the hidden state changes.
+    void UpdateDwmBlur();
 
     void StartAnimTimer();
     void StopAnimTimer();
@@ -113,8 +116,11 @@ private:
     bool m_oleDragging = false;
     bool m_manuallyHidden = false;
     bool m_taskbarHiddenByUs = false;
-    bool m_blurAvailable = true;
     bool m_composed = true;          // DWM composition enabled (per-pixel alpha available)
+    bool m_blurApplied = false;      // accent blur currently switched on for the window
+    bool m_accentAvailable = true;   // user32!SetWindowCompositionAttribute found
+    RECT m_blurRect{};               // pill region (client px) last handed to DwmEnableBlurBehindWindow
+    bool m_hasBlurRect = false;
     bool m_inputTransparent = false;
     bool m_cursorNear = true;
     int m_hoveredEntry = -1;

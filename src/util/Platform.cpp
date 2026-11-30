@@ -330,9 +330,4 @@ bool IsWindows11OrLater() {
     return false;
 }
 
-bool ExcludeFromCapture(HWND hwnd) {
-    // WDA_EXCLUDEFROMCAPTURE needs Windows 10 2004; fall back to nothing.
-    return SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE) != FALSE;
-}
-
 } // namespace NativeDock::Platform

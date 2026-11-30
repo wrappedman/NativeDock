@@ -505,7 +505,7 @@ void SettingsWindow::CreateControls() {
     m_trOpacity = Track(X + 140, Y + 142, IDC_TR_OPACITY, Tab::Appearance);
     TrackRange(m_trOpacity, 20, 100);
     m_lblOpacity = L(L"", X + 390, Y + 142, 90, 28, Tab::Appearance);
-    m_chkBlur = Chk(L"Frosted glass background (blur what is behind the dock)", X + 5, Y + 182, IDC_CHK_BLUR, Tab::Appearance);
+    m_chkBlur = Chk(L"Frosted glass background (blurs what is behind the dock - DWM)", X + 5, Y + 182, IDC_CHK_BLUR, Tab::Appearance);
     m_chkIconShadows = Chk(L"Draw a soft shadow under each icon", X + 5, Y + 206, IDC_CHK_ICONSHADOWS, Tab::Appearance);
 
     // ---- Effects ------------------------------------------------------------

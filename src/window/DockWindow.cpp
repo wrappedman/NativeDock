@@ -31,7 +31,6 @@ namespace {
     constexpr UINT_PTR TIMER_POLL = 4;
     constexpr UINT_PTR TIMER_LAUNCH_CHECK = 5;
     constexpr UINT_PTR TIMER_REPOSITION = 6;
-    constexpr UINT_PTR TIMER_BACKDROP = 7;
     constexpr UINT_PTR TIMER_CURSOR = 8;
     constexpr UINT_PTR TIMER_DIAG = 9;      // one-shot: "window created but nothing drawn" check
 
@@ -162,12 +161,7 @@ bool DockWindow::Create() {
         m_renderer->Resize(static_cast<UINT>(std::max(0L, cr.right)), static_cast<UINT>(std::max(0L, cr.bottom)));
     }
 
-    // The frosted backdrop needs the dock to be invisible to screen captures.
-    m_blurAvailable = Platform::ExcludeFromCapture(m_hwnd);
-    if (!m_blurAvailable) {
-        ND_LOGW(L"WDA_EXCLUDEFROMCAPTURE unsupported - frosted glass disabled");
-    }
-    m_renderer->EnableBlur(m_config.Settings().backgroundBlur, m_blurAvailable);
+    m_renderer->SetBlur(m_config.Settings().backgroundBlur && m_composed && m_accentAvailable);
 
     RegisterDropTarget();
     m_taskbarCreatedMsg = RegisterWindowMessageW(L"TaskbarCreated");
@@ -201,9 +195,7 @@ void DockWindow::Show() {
     ShowWindow(m_hwnd, SW_SHOWNA);
     m_visible = true;
     UpdateWindow(m_hwnd);
-    if (m_config.Settings().backgroundBlur && m_blurAvailable && m_renderer->RefreshBackdrop()) {
-        StartAnimTimer();   // repaint with the frosted backdrop right away
-    }
+    UpdateDwmBlur();
 }
 
 // ---------------------------------------------------------------------------
@@ -246,6 +238,7 @@ LRESULT DockWindow::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
         BeginPaint(m_hwnd, &ps);
         if (m_renderer) m_renderer->Render();
         EndPaint(m_hwnd, &ps);
+        UpdateDwmBlur();
         return 0;
     }
 
@@ -426,19 +419,26 @@ LRESULT DockWindow::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
             UpdatePositionAndSize();
             StartAnimTimer();
             return 0;
-        case TIMER_BACKDROP:
-            if (!m_anim.IsHiddenTarget() && !m_drag.active && !m_oleDragging && m_renderer->RefreshBackdrop()) {
-                StartAnimTimer();
-            }
-            return 0;
         case TIMER_CURSOR:
             UpdateInputTransparency();
             return 0;
         case TIMER_DIAG: {
             KillTimer(m_hwnd, TIMER_DIAG);
-            if (!m_renderer || m_renderer->FramePresented()) return 0;
             RECT wr{};
             GetWindowRect(m_hwnd, &wr);
+            const HWND onMonitor = MonitorFromWindow(m_hwnd, MONITOR_DEFAULTTONULL) ? m_hwnd : nullptr;
+            // Always record the window state: distinguishes "nothing presented" from
+            // "presented but not visible" (off-screen, wrong z-order, hidden, no monitor).
+            ND_LOGI(Format(L"after 3 s: frames=%u visible=%ls rect=%ld,%ld,%ld,%ld exStyle=0x%08lX style=0x%08lX "
+                           L"onMonitor=%ls composed=%ls accent=%ls hiddenTarget=%ls lastError=%ls",
+                           m_renderer ? m_renderer->FrameCount() : 0u, IsWindowVisible(m_hwnd) ? L"yes" : L"no",
+                           wr.left, wr.top, wr.right, wr.bottom,
+                           static_cast<unsigned long>(GetWindowLongPtrW(m_hwnd, GWL_EXSTYLE)),
+                           static_cast<unsigned long>(GetWindowLongPtrW(m_hwnd, GWL_STYLE)),
+                           onMonitor ? L"yes" : L"NO", m_composed ? L"yes" : L"no",
+                           m_accentAvailable ? L"yes" : L"no", m_anim.IsHiddenTarget() ? L"yes" : L"no",
+                           (m_renderer ? m_renderer->LastError() : std::wstring(L"-")).c_str()));
+            if (!m_renderer || m_renderer->FramePresented()) return 0;
             const std::wstring err = m_renderer->LastError();
             std::wstring msg = L"NativeDock created its window but could not draw anything on it.\n\n";
             msg += L"Renderer: " + (err.empty() ? std::wstring(L"no Direct2D error reported") : err) + L"\n";
@@ -539,9 +539,6 @@ void DockWindow::UpdatePositionAndSize() {
                        rc.left, rc.top, rc.right, rc.bottom, s.monitorIndex, dpi,
                        m_model.Count(), static_cast<int>(s.position)));
     }
-    if (m_hasLastRect && !EqualRect(&rc, &m_lastRect)) {
-        m_renderer->InvalidateBackdrop();
-    }
     m_lastRect = rc;
     m_hasLastRect = true;
 }
@@ -562,7 +559,7 @@ bool DockWindow::IsDarkTheme() const {
 void DockWindow::ApplySettings() {
     RebuildModel();
     m_renderer->SetDark(IsDarkTheme());
-    m_renderer->EnableBlur(m_config.Settings().backgroundBlur, m_blurAvailable);
+    m_renderer->SetBlur(m_config.Settings().backgroundBlur && m_composed && m_accentAvailable);
     UpdateTaskbarVisibility();
     UpdateProcessTimer();
     UpdatePositionAndSize();
@@ -591,12 +588,89 @@ void DockWindow::RestoreTaskbarIfNeeded() {
     }
 }
 
+// ---------------------------------------------------------------------------
+// Frosted glass via DWM (no screen capture involved)
+// ---------------------------------------------------------------------------
+namespace {
+    // Undocumented but stable since Windows 10 1803 (used by many Win32 apps for acrylic/blur).
+    constexpr int kAccentDisabled = 0;
+    constexpr int kAccentEnableBlurBehind = 3;
+    constexpr int kWcaAccentPolicy = 19;
+
+    struct AccentPolicy {
+        int   AccentState;
+        int   AccentFlags;
+        DWORD GradientColor;   // 0xAARRGGBB tint; 0 = no tint
+        int   AnimationId;
+    };
+    struct WinCompAttrData {
+        int     Attrib;
+        PVOID   pvData;
+        SIZE_T  cbData;
+    };
+    using SetWindowCompositionAttributeFn = BOOL (WINAPI*)(HWND, WinCompAttrData*);
+
+    SetWindowCompositionAttributeFn SetWindowCompositionAttribute() {
+        static SetWindowCompositionAttributeFn fn = reinterpret_cast<SetWindowCompositionAttributeFn>(
+            GetProcAddress(GetModuleHandleW(L"user32.dll"), "SetWindowCompositionAttribute"));
+        return fn;
+    }
+}
+
+void DockWindow::UpdateDwmBlur() {
+    if (!m_hwnd || !m_renderer) return;
+    bool want = m_config.Settings().backgroundBlur && m_composed && m_accentAvailable &&
+               !m_anim.IsHiddenTarget() && m_anim.HideOffset() < 0.01f;
+
+    // Switch the accent policy on/off only when the state changes.
+    if (want != m_blurApplied) {
+        SetWindowCompositionAttributeFn setAccent = SetWindowCompositionAttribute();
+        if (!setAccent) {
+            m_accentAvailable = false;   // resolved once; never retried (avoids log spam)
+            ND_LOGW(L"SetWindowCompositionAttribute unavailable - frosted glass disabled");
+            m_renderer->SetBlur(false);
+            want = false;
+        } else {
+            AccentPolicy pol{};
+            pol.AccentState = want ? kAccentEnableBlurBehind : kAccentDisabled;
+            pol.AccentFlags = 0;
+            pol.GradientColor = 0;
+            WinCompAttrData data{ kWcaAccentPolicy, &pol, sizeof(pol) };
+            setAccent(m_hwnd, &data);
+            m_blurApplied = want;
+            m_hasBlurRect = false;   // force the region to be (re)sent below
+        }
+    }
+    if (!want && !m_hasBlurRect) return;   // nothing to switch off
+
+    // Mask the blur to the live pill rectangle (client pixels). Only the region changes while
+    // the pill breathes with magnification; DwmEnableBlurBehindWindow copies the region.
+    DWM_BLURBEHIND bb{};
+    bb.fEnable = want;
+    if (want) {
+        RECT r = m_renderer->PillClientRect();
+        const LONG h = r.bottom - r.top, w = r.right - r.left;
+        if (w <= 0 || h <= 0) return;
+        if (m_hasBlurRect && EqualRect(&r, &m_blurRect)) return;
+        m_blurRect = r;
+        m_hasBlurRect = true;
+        const LONG d = std::min(h, static_cast<LONG>(std::max(0, m_renderer->PillCornerRadiusPx()) * 2));
+        HRGN rgn = CreateRoundRectRgn(r.left, r.top, r.right + 1, r.bottom + 1, d, d);
+        bb.dwFlags = DWM_BB_ENABLE | DWM_BB_BLURREGION;
+        bb.hRgnBlur = rgn;
+        DwmEnableBlurBehindWindow(m_hwnd, &bb);
+        if (rgn) DeleteObject(rgn);
+    } else if (m_hasBlurRect) {
+        bb.dwFlags = DWM_BB_ENABLE;   // fEnable = FALSE: switch the blur-behind off
+        DwmEnableBlurBehindWindow(m_hwnd, &bb);
+        m_hasBlurRect = false;
+    }
+}
+
 void DockWindow::UpdateProcessTimer() {
     KillTimer(m_hwnd, TIMER_PROCESS);
-    KillTimer(m_hwnd, TIMER_BACKDROP);
     const auto& s = m_config.Settings();
     if (s.showRunningIndicators || s.showRunningApps) SetTimer(m_hwnd, TIMER_PROCESS, 1000, nullptr);
-    if (s.backgroundBlur && m_blurAvailable) SetTimer(m_hwnd, TIMER_BACKDROP, 900, nullptr);
 }
 
 // ---------------------------------------------------------------------------
@@ -624,6 +698,7 @@ void DockWindow::Tick() {
     dt = std::clamp(dt, 0.001f, 0.05f);
     const bool active = m_anim.Step(dt);
     m_renderer->Render();
+    UpdateDwmBlur();
     if (!active) StopAnimTimer();
 }
 

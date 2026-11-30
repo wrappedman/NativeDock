@@ -11,9 +11,10 @@ A macOS-style application dock for Windows 10/11 — written in C++17 with Win32
   running indicators, tooltips, drag icons to reorder, drag an icon off the dock to remove it,
   drag a running (unpinned) app onto the pinned area to keep it, drop files onto an app to open them.
 - **Separators** (`|`) between groups — add, drag, remove like any other icon.
-- **Frosted-glass pill** — the pixels behind the dock are captured, Gaussian-blurred on the GPU and
-  composited under a translucent fill with a soft drop shadow (falls back to a plain translucent fill
-  when blur is unavailable). Follows the Windows light/dark theme (or force one).
+- **Frosted-glass pill** — DWM blurs whatever is behind the dock (accent blur-behind masked to the
+  live pill shape, no screen capture involved) under a translucent fill with a soft drop shadow;
+  falls back to a plain translucent fill when DWM composition or the accent API is unavailable.
+  Follows the Windows light/dark theme (or force one).
 - **Crisp icons**: 256px icons extracted via the shell (jumbo image list, `.lnk`, Store apps,
   `shell:` folders) and down-sampled with WIC's high-quality filter at the current DPI; vector
   glyphs for Start / Show Desktop / Settings and letter tiles as a fallback.
@@ -78,7 +79,6 @@ src/
   window/DockWindow.*       dock window: input, drag & drop, menus, auto-hide
   window/DockDropTarget.*   OLE drop target (files from Explorer)
   renderer/DockRenderer.*   Direct2D renderer (pill, icons, magnification, tooltip)
-  renderer/Backdrop.*       screen capture + blur for the frosted glass
   renderer/DockModel.*      items → entries (pinned, separators, running apps, gear)
   settings/SettingsWindow.* tabbed settings dialog · SystemApps.* built-in Windows targets
   tray/TrayManager.*        notification-area icon and menu
@@ -96,6 +96,7 @@ tools/xcompile.sh           cross-compile check with Zig's MinGW-w64 (Linux/macO
 
 ## Known limitations
 
-- The frosted-glass backdrop is refreshed periodically (≈1 s) rather than every frame.
+- The frosted glass uses DWM's undocumented `SetWindowCompositionAttribute` accent policy
+  (stable since Windows 10 1803); without it the pill is drawn with a plain translucent fill.
 - Vertical docks draw tooltips horizontally (not rotated).
 - `resources/sample.png` referenced by the design brief is not part of the repository.

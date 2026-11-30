@@ -45,8 +45,4 @@ bool GetStartWithWindows();
 bool SystemUsesLightTheme();          // HKCU\...\Personalize\AppsUseLightTheme
 bool IsWindows11OrLater();
 
-// Exclude our own window from screen captures (so the backdrop sampler does not
-// capture the dock itself). Returns false on older Windows.
-bool ExcludeFromCapture(HWND hwnd);
-
 } // namespace NativeDock::Platform

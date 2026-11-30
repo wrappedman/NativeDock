@@ -5,7 +5,6 @@
 #include "../icons/IconManager.h"
 #include "../animation/AnimationEngine.h"
 #include "DockModel.h"
-#include "Backdrop.h"
 
 #include <d2d1_1.h>
 #include <dwrite.h>
@@ -48,6 +47,7 @@ public:
 
     // Diagnostics: first error that stopped rendering, and whether a frame was ever presented.
     bool FramePresented() const { return m_frames > 0; }
+    UINT FrameCount() const { return m_frames; }
     const std::wstring& LastError() const { return m_lastError; }
 
     // Interaction state -----------------------------------------------------------
@@ -64,12 +64,13 @@ public:
     float CrossFromPoint(float xPx, float yPx);
     int   InsertIndexForAlong(float alongDips, int excludeEntry);
 
-    // Backdrop -----------------------------------------------------------------------
-    void EnableBlur(bool enabled, bool available) { m_blurEnabled = enabled; m_blurAvailable = available; m_brushesDirty = true; }
-    RECT PillClientRect() const;
-    bool RefreshBackdrop();
-    void InvalidateBackdrop();
-    bool BlurActive() const { return m_blurEnabled && m_backdrop.HasImage(); }
+    // Blur ---------------------------------------------------------------------------
+    // The frosted glass is produced by DWM (accent blur-behind on the pill region, see
+    // DockWindow::UpdateDwmBlur); the renderer only adapts the fill to whether it is active.
+    void SetBlur(bool enabled) { if (m_blurEnabled != enabled) { m_blurEnabled = enabled; m_brushesDirty = true; } }
+    // Live pill geometry (client pixels) of the last rendered frame - used as the blur mask.
+    RECT PillClientRect() const { return m_livePill; }
+    int  PillCornerRadiusPx() const { return m_livePillRadiusPx; }
 
 private:
     struct Metrics {
@@ -164,10 +165,10 @@ private:
     ComPtr<IDXGISwapChain1> m_swapChain;
     ComPtr<ID2D1DeviceContext> m_dc;
     ComPtr<ID2D1Bitmap1> m_target;
-    ComPtr<ID2D1Layer> m_layer;
     ComPtr<ID2D1PathGeometry> m_pillGeo;
     ComPtr<ID2D1Bitmap1> m_shadowBitmap;
-    Backdrop m_backdrop;
+    RECT m_livePill{};      // pill rect of the last frame, client pixels
+    int  m_livePillRadiusPx = 0;
 
     ComPtr<ID2D1SolidColorBrush> m_brFill, m_brText, m_brSeparator, m_brDot, m_brHighlight, m_brShadow,
                                  m_brStart, m_brTile, m_brTipBg, m_brTipText;
@@ -194,7 +195,6 @@ private:
     bool m_dragOutside = false;
     int m_dropEntry = -1, m_dropInsert = -1;
     bool m_blurEnabled = true;
-    bool m_blurAvailable = true;
     POINT m_origin{};   // window's screen origin, refreshed every frame
 };
 
