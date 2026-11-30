@@ -1,6 +1,6 @@
 #pragma once
 
-#include <windows.h>
+#include "common/WinCompat.h"
 #include <shellapi.h>
 
 namespace NativeDock {
@@ -11,6 +11,7 @@ constexpr UINT ID_TRAY_ADD_APP = 40002;
 constexpr UINT ID_TRAY_ADD_SEP = 40003;
 constexpr UINT ID_TRAY_RELOAD = 40004;
 constexpr UINT ID_TRAY_EXIT = 40005;
+constexpr UINT ID_TRAY_TOGGLE_DOCK = 40006;
 
 class TrayManager {
 public:
@@ -19,7 +20,8 @@ public:
 
     bool Initialize(HWND hwnd, HINSTANCE hInstance);
     void Shutdown();
-    void ShowContextMenu(HWND hwnd);
+    // Explorer restarted (TaskbarCreated): the icon must be registered again.
+    bool Reinitialize(HWND hwnd, HINSTANCE hInstance);
 
 private:
     NOTIFYICONDATAW m_nid{};

@@ -1,0 +1,101 @@
+# NativeDock
+
+A macOS-style application dock for Windows 10/11 — written in C++17 with Win32, Direct2D 1.1
+(flip-model swap chain), DirectWrite, WIC and Direct3D 11. No runtime dependencies beyond Windows.
+
+![status](https://img.shields.io/badge/platform-Windows%2010%2F11-blue) ![language](https://img.shields.io/badge/C%2B%2B-17-blue)
+
+## Features
+
+- **macOS-like dock behaviour**: magnification that follows the pointer, bounce on launch,
+  running indicators, tooltips, drag icons to reorder, drag an icon off the dock to remove it,
+  drag a running (unpinned) app onto the pinned area to keep it, drop files onto an app to open them.
+- **Separators** (`|`) between groups — add, drag, remove like any other icon.
+- **Frosted-glass pill** — the pixels behind the dock are captured, Gaussian-blurred on the GPU and
+  composited under a translucent fill with a soft drop shadow (falls back to a plain translucent fill
+  when blur is unavailable). Follows the Windows light/dark theme (or force one).
+- **Crisp icons**: 256px icons extracted via the shell (jumbo image list, `.lnk`, Store apps,
+  `shell:` folders) and down-sampled with WIC's high-quality filter at the current DPI; vector
+  glyphs for Start / Show Desktop / Settings and letter tiles as a fallback.
+- **Built-in Windows items**: Start Menu, Show Desktop, Settings, This PC, Recycle Bin, Network,
+  Control Panel, Store apps (Notepad, Calculator, Terminal, …), Edge, Task Manager and more
+  (tray menu → *Add Windows App*).
+- **Bottom / Left / Right** placement on any monitor, left/center/right alignment, auto-hide with a
+  configurable delay, optional taskbar hiding, always-on-top, per-monitor DPI aware (V2).
+- Settings dialog (General / Appearance / Effects / Dock Items), tray icon, single instance,
+  `TaskbarCreated` handling, UTF-8 configuration at `%LOCALAPPDATA%\NativeDock\config.json`
+  (backup copy + automatic recovery), logging to `nativedock.log`.
+
+## Building
+
+### CMake (Visual Studio or MinGW-w64)
+
+```bat
+cmake -S . -B build
+cmake --build build --config Release
+:: → build\bin\Release\NativeDock.exe
+```
+
+### build.bat (no toolchain required)
+
+`build.bat` downloads a portable MinGW-w64 (w64devkit) into `%LOCALAPPDATA%\NativeDock\toolchain`
+the first time, then builds `build\bin\NativeDock.exe`.
+
+### Command line
+
+| Option          | Description                                             |
+|-----------------|---------------------------------------------------------|
+| `--config <dir>`| Use `<dir>` instead of `%LOCALAPPDATA%\NativeDock`      |
+| `--exit`        | Ask the running instance to quit                        |
+| `--help`        | Show the usage message                                  |
+
+### Unit tests (any host)
+
+```sh
+cmake -S . -B build-tests -DNATIVEDOCK_BUILD_TESTS=ON && cmake --build build-tests && ctest --test-dir build-tests
+```
+
+## Configuration
+
+`config.json` is UTF-8 JSON with sections `general`, `behavior`, `appearance`, `effects` and an
+`items` array. Item targets may be:
+
+| Target                                   | Meaning                                   |
+|------------------------------------------|-------------------------------------------|
+| `C:\Path\App.exe` or a `.lnk`            | File / program                            |
+| `shell:RecycleBinFolder`                 | Shell folder (also `shell:MyComputerFolder`, `shell:::{CLSID}`, …) |
+| `ms-settings:`, `microsoft-edge:`        | URI schemes                               |
+| `app:Microsoft.WindowsCalculator_8wekyb3d8bbwe!App` | Store (UWP) app                   |
+| `special:start`, `special:showdesktop`, `special:taskmgr` | Windows built-ins         |
+| `"separator": true`                      | A divider                                 |
+
+## Project layout
+
+```
+src/
+  main.cpp                  WinMain
+  app/ApplicationCore.*     COM/OLE, single instance, message loop
+  window/DockWindow.*       dock window: input, drag & drop, menus, auto-hide
+  window/DockDropTarget.*   OLE drop target (files from Explorer)
+  renderer/DockRenderer.*   Direct2D renderer (pill, icons, magnification, tooltip)
+  renderer/Backdrop.*       screen capture + blur for the frosted glass
+  renderer/DockModel.*      items → entries (pinned, separators, running apps, gear)
+  settings/SettingsWindow.* tabbed settings dialog · SystemApps.* built-in Windows targets
+  tray/TrayManager.*        notification-area icon and menu
+  config/ConfigManager.*    config.json (de)serialisation
+  icons/IconManager.*       WIC/shell icon extraction and caching
+  animation/AnimationEngine magnification, bounce, slide, hide
+  process/ProcessMonitor.*  running apps and their windows
+  shortcut/ShortcutManager.*target classification and launching
+  display/DisplayManager.*  monitors, work area, DPI, placement
+  util/                     JSON, logging, strings, Win32 helpers
+  common/WinCompat.h        include before <windows.h>
+resources/                  icon, manifest (PerMonitorV2, Common Controls v6)
+tools/xcompile.sh           cross-compile check with Zig's MinGW-w64 (Linux/macOS)
+```
+
+## Known limitations
+
+- The frosted-glass backdrop is refreshed periodically (≈1 s) rather than every frame.
+- Vertical docks draw tooltips horizontally (not rotated).
+- `resources/sample.png` referenced by the design brief is not part of the repository.

@@ -1,11 +1,16 @@
 #pragma once
 
+#include "common/WinCompat.h"
 #include "../config/ConfigManager.h"
-#include <windows.h>
+
 #include <functional>
+#include <vector>
 
 namespace NativeDock {
 
+// Tabbed, DPI-aware settings dialog (General / Appearance / Effects / Dock Items).
+// Edits are kept in local copies; OK/Apply write them back to ConfigManager and
+// invoke the apply callback (the dock re-reads the configuration immediately).
 class SettingsWindow {
 public:
     using ApplyCallback = std::function<void()>;
@@ -13,22 +18,82 @@ public:
     SettingsWindow(HINSTANCE hInstance, ConfigManager& config, ApplyCallback onApply);
     ~SettingsWindow();
 
-    void Show(HWND parent);
+    void Show(HWND parent, int selectItemIndex = -1);   // opens or re-activates the window
+    void Close();
+    void ConfigReloaded();                               // configuration changed elsewhere (tray "Reload")
+    bool PreTranslateMessage(LPMSG msg);                 // Tab/Enter/Escape navigation while the window is open
+    bool IsVisible() const { return m_hwnd && IsWindow(m_hwnd) && IsWindowVisible(m_hwnd); }
+    HWND GetHwnd() const { return m_hwnd; }
 
 private:
+    enum class Tab { General = 0, Appearance = 1, Effects = 2, Items = 3 };
+    enum { TabCount = 4 };
+
     static LRESULT CALLBACK WindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam);
     LRESULT HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam);
 
+    int  S(int dip) const { return MulDiv(dip, static_cast<int>(m_dpi), 96); }
+    HWND Create(const wchar_t* cls, const wchar_t* text, DWORD style, DWORD exStyle,
+                int x, int y, int w, int h, int id, Tab tab = Tab::General);
     void CreateControls();
+    void DestroyControls();
+    void CreateFont();
+    void ShowTab(Tab tab);
+
     void LoadFromConfig();
-    void SaveToConfig();
-    void SetStartupWithWindows(bool enable);
+    bool SaveToConfig();
+
+    void RefreshMonitorList();
+    void RefreshItemsList();
+    int  Selected_itemIndex() const;
+    void UpdateItemsButtons();
+
+    void OnItemsCommand(int id);
+    void EditItemDialog(size_t index);
+    void AddApplicationDialog();
+    void AddWindowsAppMenu();
+    void AddSeparator();
+    void ChangeIconDialog(int index);
+    void DoBackup();
+    void DoReset();
 
     HINSTANCE m_hInstance = nullptr;
     ConfigManager& m_config;
     ApplyCallback m_onApply;
     HWND m_hwnd = nullptr;
     HFONT m_font = nullptr;
+    UINT m_dpi = 96;
+    Tab m_tab = Tab::General;
+
+    std::vector<HWND> m_controls[TabCount];
+    std::vector<HWND> m_commonControls;   // tab strip + bottom buttons: visible on every tab
+    std::vector<DockItemConfig> m_items;
+
+    // named controls (General)
+    HWND m_chkStartup = nullptr, m_chkHideTaskbar = nullptr, m_chkTopmost = nullptr;
+    HWND m_cmbMonitor = nullptr, m_cmbPosition = nullptr, m_cmbAlignment = nullptr;
+    HWND m_trMargin = nullptr, m_lblMargin = nullptr;
+    HWND m_chkAutoHide = nullptr, m_trHideDelay = nullptr, m_lblHideDelay = nullptr;
+    // Appearance
+    HWND m_cmbTheme = nullptr;
+    HWND m_trIconSize = nullptr, m_lblIconSize = nullptr;
+    HWND m_trSpacing = nullptr, m_lblSpacing = nullptr;
+    HWND m_trRadius = nullptr, m_lblRadius = nullptr;
+    HWND m_trOpacity = nullptr, m_lblOpacity = nullptr;
+    HWND m_chkBlur = nullptr, m_chkIconShadows = nullptr;
+    // Effects
+    HWND m_chkMagnify = nullptr, m_trMaxMag = nullptr, m_lblMaxMag = nullptr;
+    HWND m_trRange = nullptr, m_lblRange = nullptr;
+    HWND m_chkBounce = nullptr, m_chkTooltips = nullptr;
+    // Items
+    HWND m_listItems = nullptr;
+    HWND m_btnAddApp = nullptr, m_btnAddSys = nullptr, m_btnAddSep = nullptr;
+    HWND m_btnEdit = nullptr, m_btnChangeIcon = nullptr, m_btnRemove = nullptr;
+    HWND m_btnUp = nullptr, m_btnDown = nullptr;
+    HWND m_chkRunningInd = nullptr, m_chkRunningApps = nullptr, m_chkGear = nullptr;
+    // common
+    HWND m_tabCtrl = nullptr, m_lblPath = nullptr;
+    HWND m_btnBackup = nullptr, m_btnReset = nullptr, m_btnOk = nullptr, m_btnCancel = nullptr, m_btnApply = nullptr;
 };
 
 } // namespace NativeDock

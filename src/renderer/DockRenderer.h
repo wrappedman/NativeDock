@@ -1,59 +1,190 @@
 #pragma once
 
+#include "common/WinCompat.h"
 #include "../config/ConfigManager.h"
 #include "../icons/IconManager.h"
 #include "../animation/AnimationEngine.h"
-#include "../process/ProcessMonitor.h"
+#include "DockModel.h"
+#include "Backdrop.h"
 
-#include <windows.h>
-#include <d2d1.h>
+#include <d2d1_1.h>
 #include <dwrite.h>
+#include <dxgi1_2.h>
+#include <d3d11.h>
 #include <wrl/client.h>
+#include <string>
 #include <vector>
 
 namespace NativeDock {
 
+using Microsoft::WRL::ComPtr;
+
+class ProcessMonitor;
+
+struct DockPlacementPx {
+    int width = 0, height = 0;
+    int pillLeft = 0, pillTop = 0, pillRight = 0, pillBottom = 0;  // offsets from the window edges
+};
+
+// Draws the dock with Direct2D 1.1 (device context + DXGI flip-model swap chain, per-pixel alpha).
+// All geometry is computed in DIPs along the dock axis ("along") and across it ("cross").
 class DockRenderer {
 public:
-    DockRenderer(ConfigManager& config, IconManager& iconMgr, AnimationEngine& anim, ProcessMonitor& procMon);
+    DockRenderer(ConfigManager& config, IconManager& icons, AnimationEngine& anim);
     ~DockRenderer();
 
-    DockRenderer(const DockRenderer&) = delete;
-    DockRenderer& operator=(const DockRenderer&) = delete;
-
     bool Initialize(HWND hwnd);
-    void Resize(UINT width, UINT height);
+    void Resize(UINT widthPx, UINT heightPx);
     void Render();
+    void NotifyDpiChanged();
+    UINT Dpi() const { return m_dpi; }
+    bool IsVertical() const { return m_m.vertical; }
 
-    void SetHoveredIndex(int index);
-    int GetHoveredIndex() const { return m_hoveredIndex; }
-    int HitTest(float x, float y) const;
-    std::vector<float> GetIconCenters() const;
+    void SetModel(const DockModel* model, const ProcessMonitor* procs) { m_model = model; m_procs = procs; }
+    void SetDark(bool dark) { if (m_dark != dark) { m_dark = dark; m_brushesDirty = true; m_shadowDirty = true; } }
 
-    float GetDesiredWidth(float dpiScale) const;
-    float GetDesiredHeight(float dpiScale) const;
+    // Interaction state -----------------------------------------------------------
+    void SetHovered(int entry);
+    void SetCursor(float alongDips, bool inside);
+    void SetDrag(int dragEntry, int insertEntry, float cursorAlong, float cursorCross, bool outside);
+    void SetDrop(int dropEntry, int insertEntry);
+
+    // Geometry -----------------------------------------------------------------------
+    DockPlacementPx GetDesiredSize(UINT dpi, int availableAlongPx);
+    int   HitTest(float xPx, float yPx);
+    bool  IsInsidePill(float xPx, float yPx);
+    float AlongFromPoint(float xPx, float yPx);
+    float CrossFromPoint(float xPx, float yPx);
+    int   InsertIndexForAlong(float alongDips, int excludeEntry);
+
+    // Backdrop -----------------------------------------------------------------------
+    void EnableBlur(bool enabled, bool available) { m_blurEnabled = enabled; m_blurAvailable = available; m_brushesDirty = true; }
+    RECT PillClientRect() const;
+    bool RefreshBackdrop();
+    void InvalidateBackdrop();
+    bool BlurActive() const { return m_blurEnabled && m_backdrop.HasImage(); }
 
 private:
-    bool CreateDeviceIndependentResources();
+    struct Metrics {
+        UINT dpi = 96;
+        bool vertical = false;
+        bool right = false;        // vertical dock on the right edge
+        bool magnify = false;
+        float maxMag = 1.0f;
+        float range = 2.4f;
+        float fit = 1.0f;
+        float iconSize = 52, spacing = 12, pad = 10, sepW = 10;
+        float sideMargin = 16, bottomMargin = 16;
+        float maxOverflow = 0;     // how far icons may grow across the axis
+        float magnifyExtra = 0;    // extra along length reserved for magnification
+        float areaLen = 0;         // inner area length (between side margins)
+        float content = 0;         // unscaled content length
+        float baseStart = 0;       // along-offset where the unscaled content begins
+        float pillCross = 0;       // pill thickness across the axis
+        float crossStart = 0;      // pill start across the axis (window-relative)
+        float windowCross = 0;     // total window size across the axis
+        float alongLen = 0;        // total window size along the axis
+        int growSign = -1;         // +1: icons grow toward +cross (right/down), -1: toward -cross
+        UINT iconPx = 64;          // icon bitmap pixel size
+        float radius = 24;
+    };
+
+    struct Layout {
+        float along = 0;      // target position (area-relative DIPs)
+        float len = 0;        // scaled length
+        float scale = 1;
+        bool sep = false;
+        float baseAlong = 0;
+        float baseCenter = 0;
+        float baseLen = 0;
+    };
+
+    // Device
     bool CreateDeviceResources();
     void DiscardDeviceResources();
+    bool CreateTargetBitmap();
+    void EnsureBrushes();
+    void EnsureTextFormats();
+    void EnsurePillGeometry(const D2D1_RECT_F& pill, float radius);
+    void EnsureShadowBitmap(const D2D1_RECT_F& pill, float radius);
+    IDWriteTextLayout* TextLayout(const std::wstring& text, IDWriteTextFormat* format, float maxWidth,
+                                  Microsoft::WRL::ComPtr<IDWriteTextLayout>& cache, std::wstring& key);
+
+    // Layout
+    void ComputeMetrics(UINT dpi, float availableAlongDips);
+    void UpdateLayout();
+    void UpdateMagnifyTargets();
+
+    // Drawing
+    D2D1_RECT_F AlongRect(float along, float len, float crossStart, float crossLen) const;
+    D2D1_POINT_2F AlongPoint(float along, float cross) const;
+    void DrawPill(ID2D1DeviceContext* dc, const D2D1_RECT_F& pill, float radius);
+    void DrawEntry(ID2D1DeviceContext* dc, int i, const D2D1_RECT_F& iconRect, float scale);
+    void DrawGearGlyph(ID2D1DeviceContext* dc, const D2D1_RECT_F& rect, float alpha);
+    void DrawGearVector(ID2D1DeviceContext* dc, const D2D1_RECT_F& rect, float alpha);
+    void DrawStartGlyph(ID2D1DeviceContext* dc, const D2D1_RECT_F& rect);
+    void DrawDesktopGlyph(ID2D1DeviceContext* dc, const D2D1_RECT_F& rect);
+    void DrawLetterTile(ID2D1DeviceContext* dc, const D2D1_RECT_F& rect, const std::wstring& letter);
+    void DrawRunningDot(ID2D1DeviceContext* dc, float alongCenter, float cross);
+    void DrawTooltip(ID2D1DeviceContext* dc, int entry, float alongCenter, float iconTopCross);
+    void DrawDraggedIcon(ID2D1DeviceContext* dc);
+
+    std::wstring EntryName(int entry) const;
+    IconSource EntryIconSource(int entry) const;
+    bool EntryIsRunning(int entry) const;
 
     HWND m_hwnd = nullptr;
-    UINT m_width = 0;
-    UINT m_height = 0;
-    float m_dpiScale = 1.0f;
-    int m_hoveredIndex = -1;
+    UINT m_width = 0, m_height = 0;
+    UINT m_dpi = 96;
+    bool m_dark = true;
+    bool m_brushesDirty = true;
+    bool m_shadowDirty = true;
 
     ConfigManager& m_config;
-    IconManager& m_iconMgr;
+    IconManager& m_icons;
     AnimationEngine& m_anim;
-    ProcessMonitor& m_procMon;
+    const DockModel* m_model = nullptr;
+    const ProcessMonitor* m_procs = nullptr;
 
-    Microsoft::WRL::ComPtr<ID2D1Factory> m_d2dFactory;
-    Microsoft::WRL::ComPtr<ID2D1HwndRenderTarget> m_renderTarget;
-    Microsoft::WRL::ComPtr<IDWriteFactory> m_dwriteFactory;
-    Microsoft::WRL::ComPtr<IDWriteTextFormat> m_textFormat;
-    Microsoft::WRL::ComPtr<IDWriteTextFormat> m_tooltipFormat;
+    ComPtr<ID2D1Factory1> m_factory;
+    ComPtr<IDWriteFactory> m_dwrite;
+    ComPtr<ID3D11Device> m_d3d;
+    ComPtr<ID2D1Device> m_d2dDevice;
+    ComPtr<IDXGISwapChain1> m_swapChain;
+    ComPtr<ID2D1DeviceContext> m_dc;
+    ComPtr<ID2D1Bitmap1> m_target;
+    ComPtr<ID2D1Layer> m_layer;
+    ComPtr<ID2D1PathGeometry> m_pillGeo;
+    ComPtr<ID2D1Bitmap1> m_shadowBitmap;
+    Backdrop m_backdrop;
+
+    ComPtr<ID2D1SolidColorBrush> m_brFill, m_brText, m_brSeparator, m_brDot, m_brHighlight, m_brShadow,
+                                 m_brStart, m_brTile, m_brTipBg, m_brTipText;
+    ComPtr<ID2D1LinearGradientBrush> m_brBorder;
+    ComPtr<ID2D1RadialGradientBrush> m_brIconShadow;
+    ComPtr<IDWriteTextFormat> m_tipFormat, m_glyphFormat, m_letterFormat;
+    ComPtr<IDWriteTextLayout> m_tipLayout, m_letterLayout;
+    std::wstring m_tipKey, m_letterKey;
+    float m_letterFormatSize = 0;
+    bool m_hasMdl2 = false;
+
+    Metrics m_m;
+    std::vector<Layout> m_layout;
+    D2D1_RECT_F m_pillGeoRect{};
+    float m_pillGeoRadius = -1;
+    D2D1_RECT_F m_shadowRect{};
+    float m_shadowRadius = -1;
+
+    int m_hovered = -1;
+    float m_cursorAlong = 0;
+    bool m_cursorInside = false;
+    int m_dragEntry = -1, m_insertEntry = -1;
+    float m_dragCursorAlong = 0, m_dragCursorCross = 0;
+    bool m_dragOutside = false;
+    int m_dropEntry = -1, m_dropInsert = -1;
+    bool m_blurEnabled = true;
+    bool m_blurAvailable = true;
+    POINT m_origin{};   // window's screen origin, refreshed every frame
 };
 
 } // namespace NativeDock
