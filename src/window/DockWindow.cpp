@@ -33,6 +33,7 @@ namespace {
     constexpr UINT_PTR TIMER_REPOSITION = 6;
     constexpr UINT_PTR TIMER_BACKDROP = 7;
     constexpr UINT_PTR TIMER_CURSOR = 8;
+    constexpr UINT_PTR TIMER_DIAG = 9;      // one-shot: "window created but nothing drawn" check
 
     constexpr UINT ID_OPEN = 41001;
     constexpr UINT ID_CHANGE_ICON = 41002;
@@ -118,9 +119,16 @@ bool DockWindow::Create() {
     }
 
     // WS_EX_NOREDIRECTIONBITMAP: per-pixel alpha straight from the flip-model swap chain.
+    // Per-pixel transparency relies on DWM composition. Without it (classic theme, Server Core-like
+    // sessions) the dock is drawn opaque on a solid background instead of vanishing.
+    BOOL composed = FALSE;
+    m_composed = SUCCEEDED(DwmIsCompositionEnabled(&composed)) && composed;
+    ND_LOGI(std::wstring(L"DWM composition: ") + (m_composed ? L"enabled" : L"DISABLED (opaque fallback)"));
+
+    DWORD exStyle = WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_ACCEPTFILES;
+    if (m_composed) exStyle |= WS_EX_NOREDIRECTIONBITMAP;   // alpha straight from the flip-model swap chain
     m_hwnd = CreateWindowExW(
-        WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_ACCEPTFILES | WS_EX_NOREDIRECTIONBITMAP,
-        kWindowClassName, kWindowTitle, WS_POPUP,
+        exStyle, kWindowClassName, kWindowTitle, WS_POPUP,
         0, 0, 320, 96, nullptr, nullptr, m_hInstance, this);
     if (!m_hwnd) {
         ND_LOGE(L"CreateWindowEx failed: " + std::to_wstring(GetLastError()));
@@ -130,16 +138,28 @@ bool DockWindow::Create() {
     m_dpi = CurrentDpi();
 
     // Sheet-of-glass: lets Direct2D pixels with alpha 0 be transparent and click-through.
-    MARGINS margins = { -1, -1, -1, -1 };
-    DwmExtendFrameIntoClientArea(m_hwnd, &margins);
+    if (m_composed) {
+        MARGINS margins = { -1, -1, -1, -1 };
+        DwmExtendFrameIntoClientArea(m_hwnd, &margins);
+    }
     const int corner = DWMWCP_DONOTROUND;   // Windows 11 only; ignored elsewhere (value is a DWORD-sized enum)
     DwmSetWindowAttribute(m_hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, &corner, sizeof(corner));
     constexpr DWORD kNoBorder = DWMWA_COLOR_NONE;
     DwmSetWindowAttribute(m_hwnd, DWMWA_BORDER_COLOR, &kNoBorder, sizeof(kNoBorder));
 
+    m_renderer->SetTransparentWindow(m_composed);
     if (!m_renderer->Initialize(m_hwnd)) {
-        ND_LOGE(L"DockRenderer::Initialize failed (Direct2D / DirectWrite unavailable)");
+        const std::wstring err = m_renderer->LastError();
+        ND_LOGE(L"DockRenderer::Initialize failed: " + err);
+        MessageBoxW(nullptr, (L"NativeDock could not start: " + err + L"\n\nDirect2D / DirectWrite are required (Windows 8.1 or later).").c_str(),
+                    L"NativeDock", MB_OK | MB_ICONERROR);
         return false;
+    }
+    {
+        // The window may have received WM_SIZE before the renderer was initialised.
+        RECT cr{};
+        GetClientRect(m_hwnd, &cr);
+        m_renderer->Resize(static_cast<UINT>(std::max(0L, cr.right)), static_cast<UINT>(std::max(0L, cr.bottom)));
     }
 
     // The frosted backdrop needs the dock to be invisible to screen captures.
@@ -152,6 +172,7 @@ bool DockWindow::Create() {
     RegisterDropTarget();
     m_taskbarCreatedMsg = RegisterWindowMessageW(L"TaskbarCreated");
     SetTimer(m_hwnd, TIMER_CURSOR, 50, nullptr);   // click-through bookkeeping (see UpdateInputTransparency)
+    SetTimer(m_hwnd, TIMER_DIAG, 3000, nullptr);   // did we ever present a frame?
 
     if (!m_tray.Initialize(m_hwnd, m_hInstance)) {
         ND_LOGW(L"tray icon unavailable");
@@ -413,6 +434,23 @@ LRESULT DockWindow::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
         case TIMER_CURSOR:
             UpdateInputTransparency();
             return 0;
+        case TIMER_DIAG: {
+            KillTimer(m_hwnd, TIMER_DIAG);
+            if (!m_renderer || m_renderer->FramePresented()) return 0;
+            RECT wr{};
+            GetWindowRect(m_hwnd, &wr);
+            const std::wstring err = m_renderer->LastError();
+            std::wstring msg = L"NativeDock created its window but could not draw anything on it.\n\n";
+            msg += L"Renderer: " + (err.empty() ? std::wstring(L"no Direct2D error reported") : err) + L"\n";
+            msg += L"Window rect: " + std::to_wstring(wr.left) + L", " + std::to_wstring(wr.top) + L" - " +
+                   std::to_wstring(wr.right) + L", " + std::to_wstring(wr.bottom) + L"   (DPI " + std::to_wstring(m_dpi) + L")\n";
+            msg += L"DWM composition: " + std::wstring(m_composed ? L"enabled" : L"disabled") + L"\n";
+            if (m_anim.IsHiddenTarget()) msg += L"The dock is currently hidden (auto-hide is enabled).\n";
+            msg += L"\nLog file: " + m_config.Directory().wstring() + L"\\nativedock.log";
+            ND_LOGE(L"no frame presented after 3 s - " + err);
+            MessageBoxW(nullptr, msg.c_str(), L"NativeDock - nothing was drawn", MB_OK | MB_ICONERROR);
+            return 0;
+        }
         }
         break;
     }
@@ -494,6 +532,13 @@ void DockWindow::UpdatePositionAndSize() {
     const HWND insertAfter = s.alwaysOnTop ? HWND_TOPMOST : HWND_NOTOPMOST;
     SetWindowPos(m_hwnd, insertAfter, rc.left, rc.top, rc.right - rc.left, rc.bottom - rc.top,
                  SWP_NOACTIVATE | SWP_NOSENDCHANGING);
+    // WM_SIZE normally does this, but make sure the swap chain knows the real client size.
+    m_renderer->Resize(static_cast<UINT>(std::max(0L, rc.right - rc.left)), static_cast<UINT>(std::max(0L, rc.bottom - rc.top)));
+    if (!m_hasLastRect) {
+        ND_LOGI(Format(L"dock window %ld,%ld - %ld,%ld on monitor %d (dpi %u), %d entries, position %d",
+                       rc.left, rc.top, rc.right, rc.bottom, s.monitorIndex, dpi,
+                       m_model.Count(), static_cast<int>(s.position)));
+    }
     if (m_hasLastRect && !EqualRect(&rc, &m_lastRect)) {
         m_renderer->InvalidateBackdrop();
     }

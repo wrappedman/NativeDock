@@ -114,6 +114,7 @@ private:
     bool m_manuallyHidden = false;
     bool m_taskbarHiddenByUs = false;
     bool m_blurAvailable = true;
+    bool m_composed = true;          // DWM composition enabled (per-pixel alpha available)
     bool m_inputTransparent = false;
     bool m_cursorNear = true;
     int m_hoveredEntry = -1;

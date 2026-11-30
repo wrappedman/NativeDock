@@ -64,12 +64,12 @@ bool DockRenderer::Initialize(HWND hwnd) {
     if (!m_factory) {
         HRESULT hr = D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, __uuidof(ID2D1Factory1), nullptr,
                                        reinterpret_cast<void**>(m_factory.GetAddressOf()));
-        if (FAILED(hr)) { ND_LOGHR("D2D1CreateFactory", hr); return false; }
+        if (FAILED(hr)) return Fail(L"D2D1CreateFactory(ID2D1Factory1)", hr);
     }
     if (!m_dwrite) {
         HRESULT hr = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory),
                                          reinterpret_cast<IUnknown**>(m_dwrite.GetAddressOf()));
-        if (FAILED(hr)) { ND_LOGHR("DWriteCreateFactory", hr); return false; }
+        if (FAILED(hr)) return Fail(L"DWriteCreateFactory", hr);
     }
     return true;
 }
@@ -87,9 +87,17 @@ void DockRenderer::NotifyDpiChanged() {
     m_pillGeoRadius = -1;
 }
 
+bool DockRenderer::Fail(const wchar_t* what, HRESULT hr) {
+    if (m_lastError.empty()) {
+        m_lastError = std::wstring(what) + L" failed: 0x" + Format(L"%08lX", static_cast<unsigned long>(hr));
+    }
+    ND_LOGHR(WideToUtf8(what).c_str(), hr);
+    return false;
+}
+
 bool DockRenderer::CreateDeviceResources() {
     if (m_dc && m_target) return true;
-    if (!m_hwnd || !m_factory) return false;
+    if (!m_hwnd || !m_factory) return Fail(L"Device initialisation (no window / factory)", E_UNEXPECTED);
 
     HRESULT hr;
     if (!m_d3d) {
@@ -103,19 +111,19 @@ bool DockRenderer::CreateDeviceResources() {
                                    D3D11_CREATE_DEVICE_BGRA_SUPPORT, nullptr, 0, D3D11_SDK_VERSION,
                                    m_d3d.GetAddressOf(), &level, nullptr);
         }
-        if (FAILED(hr)) { ND_LOGHR("D3D11CreateDevice", hr); return false; }
+        if (FAILED(hr)) return Fail(L"D3D11CreateDevice", hr);
     }
 
     if (!m_d2dDevice) {
         ComPtr<IDXGIDevice> dxgiDevice;
-        if (FAILED(m_d3d.As(&dxgiDevice))) return false;
+        if (FAILED(m_d3d.As(&dxgiDevice))) return Fail(L"QueryInterface(IDXGIDevice)", E_NOINTERFACE);
         hr = m_factory->CreateDevice(dxgiDevice.Get(), m_d2dDevice.GetAddressOf());
-        if (FAILED(hr)) { ND_LOGHR("ID2D1Factory1::CreateDevice", hr); return false; }
+        if (FAILED(hr)) return Fail(L"ID2D1Factory1::CreateDevice", hr);
     }
 
     if (!m_dc) {
         hr = m_d2dDevice->CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE, m_dc.GetAddressOf());
-        if (FAILED(hr)) { ND_LOGHR("CreateDeviceContext", hr); return false; }
+        if (FAILED(hr)) return Fail(L"ID2D1Device::CreateDeviceContext", hr);
         m_dc->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
         m_dc->SetDpi(static_cast<float>(m_dpi), static_cast<float>(m_dpi));
         m_dc->CreateLayer(nullptr, m_layer.GetAddressOf());
@@ -129,12 +137,11 @@ bool DockRenderer::CreateDeviceResources() {
         ComPtr<IDXGIDevice> dxgiDevice;
         ComPtr<IDXGIAdapter> adapter;
         ComPtr<IDXGIFactory2> factory;
-        if (FAILED(m_d3d.As(&dxgiDevice)) ||
-            FAILED(dxgiDevice->GetAdapter(adapter.GetAddressOf())) ||
-            FAILED(adapter->GetParent(__uuidof(IDXGIFactory2), reinterpret_cast<void**>(factory.GetAddressOf())))) {
-            ND_LOGE(L"failed to obtain DXGI factory");
-            return false;
-        }
+        if (FAILED(m_d3d.As(&dxgiDevice))) return Fail(L"QueryInterface(IDXGIDevice) for the swap chain", E_NOINTERFACE);
+        hr = dxgiDevice->GetAdapter(adapter.GetAddressOf());
+        if (FAILED(hr)) return Fail(L"IDXGIDevice::GetAdapter", hr);
+        hr = adapter->GetParent(__uuidof(IDXGIFactory2), reinterpret_cast<void**>(factory.GetAddressOf()));
+        if (FAILED(hr)) return Fail(L"IDXGIAdapter::GetParent(IDXGIFactory2)", hr);
 
         DXGI_SWAP_CHAIN_DESC1 desc{};
         desc.Width = std::max<UINT>(1, m_width);
@@ -144,11 +151,11 @@ bool DockRenderer::CreateDeviceResources() {
         desc.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
         desc.BufferCount = 2;
         desc.SwapEffect = DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL;
-        desc.AlphaMode = DXGI_ALPHA_MODE_PREMULTIPLIED;
+        desc.AlphaMode = m_transparent ? DXGI_ALPHA_MODE_PREMULTIPLIED : DXGI_ALPHA_MODE_IGNORE;
         desc.Scaling = DXGI_SCALING_NONE;
 
         hr = factory->CreateSwapChainForHwnd(m_d3d.Get(), m_hwnd, &desc, nullptr, nullptr, m_swapChain.GetAddressOf());
-        if (FAILED(hr)) { ND_LOGHR("CreateSwapChainForHwnd", hr); return false; }
+        if (FAILED(hr)) return Fail(L"IDXGIFactory2::CreateSwapChainForHwnd", hr);
         factory->MakeWindowAssociation(m_hwnd, DXGI_MWA_NO_ALT_ENTER);
     }
 
@@ -161,13 +168,14 @@ bool DockRenderer::CreateTargetBitmap() {
 
     ComPtr<IDXGISurface> surface;
     HRESULT hr = m_swapChain->GetBuffer(0, IID_PPV_ARGS(surface.GetAddressOf()));
-    if (FAILED(hr)) { ND_LOGHR("GetBuffer", hr); return false; }
+    if (FAILED(hr)) return Fail(L"IDXGISwapChain::GetBuffer", hr);
 
     D2D1_BITMAP_PROPERTIES1 props = D2D1::BitmapProperties1(
         D2D1_BITMAP_OPTIONS_TARGET | D2D1_BITMAP_OPTIONS_CANNOT_DRAW,
-        D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED));
+        D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM,
+                          m_transparent ? D2D1_ALPHA_MODE_PREMULTIPLIED : D2D1_ALPHA_MODE_IGNORE));
     hr = m_dc->CreateBitmapFromDxgiSurface(surface.Get(), &props, m_target.GetAddressOf());
-    if (FAILED(hr)) { ND_LOGHR("CreateBitmapFromDxgiSurface", hr); return false; }
+    if (FAILED(hr)) return Fail(L"ID2D1DeviceContext::CreateBitmapFromDxgiSurface", hr);
     m_dc->SetTarget(m_target.Get());
     return true;
 }
@@ -793,18 +801,6 @@ void DockRenderer::Render() {
     EnsureBrushes();
     EnsureTextFormats();
 
-    ID2D1DeviceContext* dc = m_dc.Get();
-    dc->BeginDraw();
-    dc->Clear(D2D1::ColorF(0, 0, 0, 0));
-    dc->SetTransform(D2D1::Matrix3x2F::Identity());
-
-    const float hide = m_anim.HideOffset();
-    if (hide > 0.0005f) {
-        dc->SetTransform(m_m.vertical
-            ? D2D1::Matrix3x2F::Translation(m_m.right ? hide * m_width : -hide * m_width, 0)
-            : D2D1::Matrix3x2F::Translation(0, hide * m_height));
-    }
-
     const int n = m_model ? m_model->Count() : 0;
     const auto& s = m_config.Settings();
 
@@ -825,6 +821,28 @@ void DockRenderer::Render() {
     POINT origin{ 0, 0 };
     ClientToScreen(m_hwnd, &origin);
     m_origin = origin;
+
+    // The drop shadow is a bitmap rendered into off-screen targets. That must happen *before*
+    // BeginDraw: switching targets / nesting BeginDraw inside an active draw block is invalid.
+    {
+        const float baseStart = kShadow + m_m.baseStart - m_m.pad;
+        const float baseEnd = kShadow + m_m.baseStart + m_m.content + m_m.pad;
+        const D2D1_RECT_F basePill = AlongRect(baseStart, baseEnd - baseStart, m_m.crossStart, m_m.pillCross);
+        const float baseRadius = std::max(0.0f, std::min({ m_m.radius, m_m.pillCross * 0.5f, (baseEnd - baseStart) * 0.5f }));
+        EnsureShadowBitmap(basePill, baseRadius);
+    }
+
+    ID2D1DeviceContext* dc = m_dc.Get();
+    dc->BeginDraw();
+    dc->Clear(m_transparent ? D2D1::ColorF(0, 0, 0, 0) : D2D1::ColorF(0.16f, 0.17f, 0.20f, 1.0f));
+    dc->SetTransform(D2D1::Matrix3x2F::Identity());
+
+    const float hide = m_anim.HideOffset();
+    if (hide > 0.0005f) {
+        dc->SetTransform(m_m.vertical
+            ? D2D1::Matrix3x2F::Translation(m_m.right ? hide * m_width : -hide * m_width, 0)
+            : D2D1::Matrix3x2F::Translation(0, hide * m_height));
+    }
 
     DrawPill(dc, pill, radius);
 
@@ -914,18 +932,20 @@ void DockRenderer::Render() {
         DiscardDeviceResources();
         return;
     }
+    if (FAILED(hr)) Fail(L"ID2D1DeviceContext::EndDraw", hr);
     if (m_swapChain) {
         const HRESULT pr = m_swapChain->Present(0, 0);
         if (pr == DXGI_ERROR_DEVICE_REMOVED || pr == DXGI_ERROR_DEVICE_RESET) {
-            ND_LOGHR("Present", pr);
+            Fail(L"IDXGISwapChain::Present", pr);
             DiscardDeviceResources();
+        } else if (SUCCEEDED(pr) && hr == S_OK) {
+            ++m_frames;   // a complete frame reached the screen
         }
     }
 }
 
 void DockRenderer::DrawPill(ID2D1DeviceContext* dc, const D2D1_RECT_F& pill, float radius) {
-    EnsurePillGeometry(pill, radius);
-    EnsureShadowBitmap(pill, radius);
+    EnsurePillGeometry(pill, radius);   // live pill (breathes with the icons)
 
     // Drop shadow (pre-blurred bitmap stretched over the live pill).
     if (m_shadowBitmap) {

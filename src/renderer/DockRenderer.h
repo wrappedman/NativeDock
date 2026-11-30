@@ -42,6 +42,13 @@ public:
 
     void SetModel(const DockModel* model, const ProcessMonitor* procs) { m_model = model; m_procs = procs; }
     void SetDark(bool dark) { if (m_dark != dark) { m_dark = dark; m_brushesDirty = true; m_shadowDirty = true; } }
+    // Per-pixel alpha needs DWM composition; without it (e.g. a classic-theme / no-DWM session)
+    // the swap chain is created opaque and the window is painted with a solid background.
+    void SetTransparentWindow(bool on) { m_transparent = on; }
+
+    // Diagnostics: first error that stopped rendering, and whether a frame was ever presented.
+    bool FramePresented() const { return m_frames > 0; }
+    const std::wstring& LastError() const { return m_lastError; }
 
     // Interaction state -----------------------------------------------------------
     void SetHovered(int entry);
@@ -102,6 +109,7 @@ private:
     // Device
     bool CreateDeviceResources();
     void DiscardDeviceResources();
+    bool Fail(const wchar_t* what, HRESULT hr);
     bool CreateTargetBitmap();
     void EnsureBrushes();
     void EnsureTextFormats();
@@ -136,6 +144,9 @@ private:
     HWND m_hwnd = nullptr;
     UINT m_width = 0, m_height = 0;
     UINT m_dpi = 96;
+    UINT m_frames = 0;
+    bool m_transparent = true;
+    std::wstring m_lastError;
     bool m_dark = true;
     bool m_brushesDirty = true;
     bool m_shadowDirty = true;
