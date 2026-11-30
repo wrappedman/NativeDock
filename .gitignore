@@ -1,0 +1,14 @@
+# Build outputs
+build/
+build-*/
+out/
+dist/
+.vs/
+.vscode/
+*.obj
+*.o
+*.res
+*.exe
+*.pdb
+*.ilk
+*.log

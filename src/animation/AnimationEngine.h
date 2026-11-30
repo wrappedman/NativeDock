@@ -1,38 +1,64 @@
 #pragma once
 
+#include <cstddef>
 #include <vector>
 
 namespace NativeDock {
 
-struct IconAnimState {
-    float currentScale = 1.0f;
+// Per-entry animated state. Everything is in DIPs along the dock axis; the renderer
+// converts to screen space. Values are eased towards their targets every Step().
+struct EntryAnim {
+    float scale = 1.0f;         // magnification
     float targetScale = 1.0f;
-    float bounceOffset = 0.0f;
-    float bouncePhase = 0.0f;
-    bool isBouncing = false;
+
+    float along = 0.0f;         // position along the dock axis (DIPs)
+    float targetAlong = 0.0f;
+    bool alongInit = false;
+
+    float lift = 0.0f;          // 0..1 while being dragged (icon floats above the dock)
+    float targetLift = 0.0f;
+
+    float hover = 0.0f;         // 0..1 hover fade (used for the settings button glow)
+    float targetHover = 0.0f;
+
+    int bouncesLeft = 0;
+    float bouncePhase = 0.0f;   // 0..1 within the current bounce
+    float bounceOffset = 0.0f;  // DIPs
 };
 
 class AnimationEngine {
 public:
     void Resize(size_t count);
-    void TriggerBounce(size_t index);
-    void UpdateTargets(
-        const std::vector<float>& iconCenters,
-        float cursorPos,
-        bool cursorInside,
-        bool enableMagnification,
-        float maxMagnification,
-        float radiusPx
-    );
+    void Reset();
+    size_t Size() const { return m_states.size(); }
 
-    // Returns true if any animation is still active and needs another frame
+    void SetTargetScale(size_t i, float s);
+    void SetTargetAlong(size_t i, float a);
+    void SetTargetLift(size_t i, float l);
+    void SetTargetHover(size_t i, float h);
+    void SetHovered(int hoveredIndex);  // -1 none; sets hover targets for all entries
+
+    void TriggerBounce(size_t i, int times = 2);
+    void StopBounce(size_t i);
+
+    // Auto-hide slide: 0 = fully visible, 1 = fully off-screen.
+    void SetHidden(bool hidden) { m_hideTarget = hidden ? 1.0f : 0.0f; }
+    float HideOffset() const { return m_hide; }
+    bool IsHiddenTarget() const { return m_hideTarget > 0.5f; }
+
+    // Advances all animations; returns true while anything is still moving.
     bool Step(float dtSeconds);
 
-    float GetScale(size_t index) const;
-    float GetBounceOffset(size_t index) const;
+    float Scale(size_t i) const;
+    float Along(size_t i) const;
+    float Lift(size_t i) const;
+    float Hover(size_t i) const;
+    float BounceOffset(size_t i) const;
 
 private:
-    std::vector<IconAnimState> m_states;
+    std::vector<EntryAnim> m_states;
+    float m_hide = 0.0f;
+    float m_hideTarget = 0.0f;
 };
 
 } // namespace NativeDock
