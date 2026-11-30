@@ -39,6 +39,10 @@ DockWindow::DockWindow(HINSTANCE hInstance)
 }
 
 DockWindow::~DockWindow() {
+    if (m_config.GetSettings().hideTaskbar) {
+        HWND taskbar = FindWindowW(L"Shell_TrayWnd", nullptr);
+        if (taskbar) ShowWindow(taskbar, SW_SHOW);
+    }
     m_tray.Shutdown();
     if (m_hwnd && IsWindow(m_hwnd)) {
         DestroyWindow(m_hwnd);
@@ -428,7 +432,7 @@ LRESULT DockWindow::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
                 OPENFILENAMEW ofn{};
                 ofn.lStructSize = sizeof(OPENFILENAMEW);
                 ofn.hwndOwner = m_hwnd;
-                ofn.lpstrFilter = L"Icons & Executables (*.ico;*.exe)\0*.ico;*.exe\0All Files (*.*)\0*.*\0";
+                ofn.lpstrFilter = L"Images, Icons & Executables (*.png;*.jpg;*.jpeg;*.ico;*.exe)\0*.png;*.jpg;*.jpeg;*.ico;*.exe\0All Files (*.*)\0*.*\0";
                 ofn.lpstrFile = iconBuf;
                 ofn.nMaxFile = MAX_PATH;
                 ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST;

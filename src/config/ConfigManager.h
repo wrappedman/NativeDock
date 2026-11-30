@@ -31,6 +31,7 @@ struct DockSettings {
 
     // General
     bool startWithWindows = false;
+    bool hideTaskbar = false;
     int monitorIndex = 0;
 
     // Appearance

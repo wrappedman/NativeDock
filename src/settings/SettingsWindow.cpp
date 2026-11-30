@@ -1,6 +1,7 @@
 #include "SettingsWindow.h"
 
 #include <commctrl.h>
+#include <dwmapi.h>
 #include <algorithm>
 #include <string>
 
@@ -11,6 +12,7 @@ namespace {
 
     enum ControlId {
         IDC_CHK_STARTUP = 1001,
+        IDC_CHK_HIDETASKBAR = 1018,
         IDC_CMB_POSITION = 1002,
         IDC_CMB_ALIGNMENT = 1003,
         IDC_CHK_AUTOHIDE = 1004,
@@ -57,7 +59,7 @@ void SettingsWindow::Show(HWND parent) {
     wc.lpfnWndProc = SettingsWindow::WindowProc;
     wc.hInstance = m_hInstance;
     wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
-    wc.hbrBackground = reinterpret_cast<HBRUSH>(COLOR_WINDOW + 1);
+    wc.hbrBackground = CreateSolidBrush(RGB(30, 30, 36));
     wc.lpszClassName = kSettingsClass;
 
     RegisterClassExW(&wc);
@@ -67,7 +69,7 @@ void SettingsWindow::Show(HWND parent) {
         kSettingsClass,
         L"NativeDock Settings",
         WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU,
-        CW_USEDEFAULT, CW_USEDEFAULT, 460, 520,
+        CW_USEDEFAULT, CW_USEDEFAULT, 480, 620,
         parent,
         nullptr,
         m_hInstance,
@@ -75,6 +77,8 @@ void SettingsWindow::Show(HWND parent) {
     );
 
     if (m_hwnd) {
+        BOOL dark = TRUE;
+        DwmSetWindowAttribute(m_hwnd, 20 /* DWMWA_USE_IMMERSIVE_DARK_MODE */, &dark, sizeof(dark));
         ShowWindow(m_hwnd, SW_SHOW);
         UpdateWindow(m_hwnd);
     }
@@ -113,7 +117,8 @@ void SettingsWindow::CreateControls() {
     int y = 16;
     // General
     addCtrl(L"STATIC", L"General", SS_LEFT, 20, y, 200, 20, 0); y += 24;
-    addCtrl(L"BUTTON", L"Start NativeDock with Windows", BS_AUTOCHECKBOX, 28, y, 260, 22, IDC_CHK_STARTUP); y += 30;
+    addCtrl(L"BUTTON", L"Start NativeDock with Windows", BS_AUTOCHECKBOX, 28, y, 260, 22, IDC_CHK_STARTUP); y += 26;
+    addCtrl(L"BUTTON", L"Hide Windows Taskbar", BS_AUTOCHECKBOX, 28, y, 260, 22, IDC_CHK_HIDETASKBAR); y += 30;
 
     // Behavior
     addCtrl(L"STATIC", L"Behavior & Position", SS_LEFT, 20, y, 200, 20, 0); y += 24;
@@ -167,6 +172,7 @@ void SettingsWindow::CreateControls() {
 void SettingsWindow::LoadFromConfig() {
     const auto& s = m_config.GetSettings();
     CheckDlgButton(m_hwnd, IDC_CHK_STARTUP, s.startWithWindows ? BST_CHECKED : BST_UNCHECKED);
+    CheckDlgButton(m_hwnd, IDC_CHK_HIDETASKBAR, s.hideTaskbar ? BST_CHECKED : BST_UNCHECKED);
     SendDlgItemMessageW(m_hwnd, IDC_CMB_POSITION, CB_SETCURSEL, static_cast<WPARAM>(s.position), 0);
     SendDlgItemMessageW(m_hwnd, IDC_CMB_ALIGNMENT, CB_SETCURSEL, static_cast<WPARAM>(s.alignment), 0);
     CheckDlgButton(m_hwnd, IDC_CHK_AUTOHIDE, s.autoHide ? BST_CHECKED : BST_UNCHECKED);
@@ -185,6 +191,11 @@ void SettingsWindow::LoadFromConfig() {
 void SettingsWindow::SaveToConfig() {
     auto& s = m_config.GetSettings();
     s.startWithWindows = (IsDlgButtonChecked(m_hwnd, IDC_CHK_STARTUP) == BST_CHECKED);
+    s.hideTaskbar = (IsDlgButtonChecked(m_hwnd, IDC_CHK_HIDETASKBAR) == BST_CHECKED);
+    HWND taskbar = FindWindowW(L"Shell_TrayWnd", nullptr);
+    if (taskbar) {
+        ShowWindow(taskbar, s.hideTaskbar ? SW_HIDE : SW_SHOW);
+    }
     s.position = static_cast<DockPosition>(SendDlgItemMessageW(m_hwnd, IDC_CMB_POSITION, CB_GETCURSEL, 0, 0));
     s.alignment = static_cast<DockAlignment>(SendDlgItemMessageW(m_hwnd, IDC_CMB_ALIGNMENT, CB_GETCURSEL, 0, 0));
     s.autoHide = (IsDlgButtonChecked(m_hwnd, IDC_CHK_AUTOHIDE) == BST_CHECKED);
@@ -227,6 +238,14 @@ LRESULT SettingsWindow::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
         CreateControls();
         LoadFromConfig();
         return 0;
+
+    case WM_CTLCOLORSTATIC: {
+        HDC hdc = reinterpret_cast<HDC>(wParam);
+        SetTextColor(hdc, RGB(235, 235, 240));
+        SetBkColor(hdc, RGB(30, 30, 36));
+        static HBRUSH darkBrush = CreateSolidBrush(RGB(30, 30, 36));
+        return reinterpret_cast<LRESULT>(darkBrush);
+    }
 
     case WM_HSCROLL:
         SaveToConfig();

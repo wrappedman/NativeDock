@@ -32,6 +32,31 @@ ID2D1Bitmap* IconManager::GetIconBitmap(ID2D1RenderTarget* rt, const std::wstrin
         return it->second.Get();
     }
 
+    // Check if path is a PNG/JPG/BMP image
+    auto hasExt = [&](const wchar_t* ext) {
+        size_t elen = wcslen(ext);
+        return path.size() >= elen && _wcsicmp(path.c_str() + path.size() - elen, ext) == 0;
+    };
+
+    if (m_wicFactory && (hasExt(L".png") || hasExt(L".jpg") || hasExt(L".jpeg") || hasExt(L".bmp"))) {
+        Microsoft::WRL::ComPtr<IWICBitmapDecoder> decoder;
+        if (SUCCEEDED(m_wicFactory->CreateDecoderFromFilename(path.c_str(), nullptr, GENERIC_READ, WICDecodeMetadataCacheOnLoad, decoder.GetAddressOf()))) {
+            Microsoft::WRL::ComPtr<IWICBitmapFrameDecode> frame;
+            if (SUCCEEDED(decoder->GetFrame(0, frame.GetAddressOf()))) {
+                Microsoft::WRL::ComPtr<IWICFormatConverter> converter;
+                if (SUCCEEDED(m_wicFactory->CreateFormatConverter(converter.GetAddressOf())) &&
+                    SUCCEEDED(converter->Initialize(frame.Get(), GUID_WICPixelFormat32bppPBGRA, WICBitmapDitherTypeNone, nullptr, 0.0f, WICBitmapPaletteTypeCustom))) {
+                    Microsoft::WRL::ComPtr<ID2D1Bitmap> d2dBmp;
+                    if (SUCCEEDED(rt->CreateBitmapFromWicBitmap(converter.Get(), nullptr, d2dBmp.GetAddressOf()))) {
+                        ID2D1Bitmap* raw = d2dBmp.Get();
+                        m_cache.emplace(path, std::move(d2dBmp));
+                        return raw;
+                    }
+                }
+            }
+        }
+    }
+
     HICON hIcon = ExtractBestIcon(path);
     if (!hIcon) {
         return nullptr;

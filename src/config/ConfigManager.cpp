@@ -236,6 +236,7 @@ bool ConfigManager::ParseJson(const std::string& json) {
 
     if (ExtractNumberField(json, "configVersion", num)) m_settings.configVersion = static_cast<int>(num);
     if (ExtractBoolField(json, "startWithWindows", b)) m_settings.startWithWindows = b;
+    if (ExtractBoolField(json, "hideTaskbar", b)) m_settings.hideTaskbar = b;
     if (ExtractNumberField(json, "monitorIndex", num)) m_settings.monitorIndex = static_cast<int>(num);
 
     if (ExtractBoolField(json, "darkMode", b)) m_settings.darkMode = b;
@@ -298,6 +299,7 @@ std::string ConfigManager::SerializeJson() const {
     ss << "{\n";
     ss << "  \"configVersion\": " << m_settings.configVersion << ",\n";
     ss << "  \"startWithWindows\": " << (m_settings.startWithWindows ? "true" : "false") << ",\n";
+    ss << "  \"hideTaskbar\": " << (m_settings.hideTaskbar ? "true" : "false") << ",\n";
     ss << "  \"monitorIndex\": " << m_settings.monitorIndex << ",\n";
     ss << "  \"darkMode\": " << (m_settings.darkMode ? "true" : "false") << ",\n";
     ss << "  \"backgroundOpacity\": " << m_settings.backgroundOpacity << ",\n";
