@@ -41,9 +41,7 @@ void DumpString(std::string& out, const std::string& s) {
 std::string FormatNumber(double d) {
     if (!std::isfinite(d)) return "0";
     if (d == std::floor(d) && std::fabs(d) < 1e15) {
-        char buf[32];
-        std::snprintf(buf, sizeof(buf), "%lld", static_cast<long long>(d));
-        return buf;
+        return std::to_string(static_cast<long long>(d));
     }
     char buf[64];
     for (int prec = 15; prec <= 17; ++prec) {

@@ -25,6 +25,9 @@
 #ifndef NTDDI_VERSION
 #define NTDDI_VERSION 0x0A000004
 #endif
+#ifndef _WIN32_IE
+#define _WIN32_IE 0x0A00   // Common Controls (commctrl.h) macros
+#endif
 // Note: DWMWA_USE_IMMERSIVE_DARK_MODE is an enum value on recent SDKs (20) and absent on
 // older ones — SettingsWindow.cpp uses the numeric constant 20 so it compiles everywhere.
 // SetWindowDisplayAffinity value introduced in Windows 10 2004.

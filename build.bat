@@ -86,23 +86,37 @@ echo [2/2] Compiling NativeDock.exe (C++17, x64)...
 set "SOURCES="
 for /r "%ROOT_DIR%src" %%f in (*.cpp) do set "SOURCES=!SOURCES! "%%f""
 
-"%GXX%" -std=c++17 -O2 -Wall -Wextra -Wno-unused-parameter -mwindows ^
-    -DUNICODE -D_UNICODE -DWIN32_LEAN_AND_MEAN -DNOMINMAX -DWINVER=0x0A00 -D_WIN32_WINNT=0x0A00 ^
+set "LOG=%BUILD_DIR%\build.log"
+
+"%GXX%" -std=c++17 -O2 -Wall -Wextra -Wno-unused-parameter -Wno-sign-compare -Wno-missing-field-initializers -mwindows ^
+    -DUNICODE -D_UNICODE -DWIN32_LEAN_AND_MEAN -DNOMINMAX -DWINVER=0x0A00 -D_WIN32_WINNT=0x0A00 -D_WIN32_IE=0x0A00 ^
+    -finput-charset=UTF-8 -fexec-charset=UTF-8 ^
     -I"%ROOT_DIR%src" ^
     !SOURCES! ^
     "%BUILD_DIR%\app.res" ^
     -o "%OUT_DIR%\NativeDock.exe" ^
     -static -ld2d1 -ldwrite -ld3d11 -ldxgi -ldwmapi -lwindowscodecs -lshcore ^
-    -luser32 -lgdi32 -lshell32 -lshlwapi -lole32 -loleaut32 -luuid -lcomdlg32 -lcomctl32 -ladvapi32 -lversion
+    -luser32 -lgdi32 -lshell32 -lshlwapi -lole32 -loleaut32 -luuid -lcomdlg32 -lcomctl32 -ladvapi32 -lversion ^
+    > "%LOG%" 2>&1
 
 if %ERRORLEVEL% NEQ 0 (
-    echo [ERROR] Compilation failed.
+    echo.
+    echo [ERROR] Compilation failed. Compiler output lines containing "error":
+    echo ---------------------------------------------------------------
+    findstr /i /c:"error" "%LOG%"
+    echo ---------------------------------------------------------------
+    echo Full compiler output: "%LOG%"
+    echo.
     pause
     exit /b 1
 )
 
 echo.
 echo [SUCCESS] Built: "%OUT_DIR%\NativeDock.exe"
+findstr /i /c:"warning" "%LOG%" >nul 2>&1
+if %ERRORLEVEL% EQU 0 (
+    echo [INFO] The compiler emitted warnings - see "%LOG%".
+)
 echo.
 pause
 exit /b 0

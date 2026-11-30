@@ -9,6 +9,7 @@
 #include <tlhelp32.h>
 #include <winver.h>
 #include <algorithm>
+#include <iterator>
 #include <mutex>
 #include <unordered_map>
 
@@ -57,7 +58,8 @@ std::wstring QueryFileDescription(const std::wstring& path) {
         return {};
     }
     wchar_t subKey[128];
-    swprintf(subKey, 128, L"\\StringFileInfo\\%04x%04x\\FileDescription", translation[0].language, translation[0].codePage);
+    swprintf(subKey, 128, L"\\StringFileInfo\\%04x%04x\\FileDescription",
+             static_cast<unsigned>(translation[0].language), static_cast<unsigned>(translation[0].codePage));
     LPWSTR desc = nullptr;
     UINT descLen = 0;
     if (VerQueryValueW(data.data(), subKey, reinterpret_cast<LPVOID*>(&desc), &descLen) && desc && descLen > 0) {

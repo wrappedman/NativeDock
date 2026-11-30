@@ -8,12 +8,14 @@
 
 #include <commctrl.h>
 #include <dwmapi.h>
+#include "common/SdkFallbacks.h"
 #include <commdlg.h>
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cwchar>
+#include <utility>
 
 namespace NativeDock {
 
@@ -44,8 +46,8 @@ namespace {
                   IDC_E_BROWSE_ICON = 2008, IDC_E_OK = 2009, IDC_E_CANCEL = 2010, IDC_E_TYPE = 2011,
                   IDC_E_HINT = 2012;
 
-    void SetWindowText(HWND h, const std::wstring& s) { SetWindowTextW(h, s.c_str()); }
-    std::wstring GetWindowText(HWND h) {
+    void SetWndText(HWND h, const std::wstring& s) { SetWindowTextW(h, s.c_str()); }
+    std::wstring GetWndText(HWND h) {
         const int n = GetWindowTextLengthW(h);
         std::wstring s(static_cast<size_t>(n) + 1, L'\0');
         const int got = GetWindowTextW(h, s.data(), n + 1);
@@ -91,9 +93,9 @@ namespace {
 
     void EditItem_RefreshType(EditItemState* st) {
         DockItemConfig tmp;
-        tmp.targetPath = GetWindowText(st->edits[1]);
+        tmp.targetPath = GetWndText(st->edits[1]);
         tmp.isSeparator = false;
-        SetWindowText(st->lblType, std::wstring(L"Type: ") + TypeName(tmp));
+        SetWndText(st->lblType, std::wstring(L"Type: ") + TypeName(tmp));
     }
 
     void EditItem_Layout(HWND h, UINT dpi, HFONT font) {
@@ -138,7 +140,7 @@ namespace {
     }
 
     void EditItem_BrowseFile(HWND owner, HWND edit, const wchar_t* filter) {
-        std::wstring cur = GetWindowText(edit);
+        std::wstring cur = GetWndText(edit);
         std::vector<wchar_t> buf(std::max<size_t>(cur.size() + 1, MAX_PATH * 2), L'\0');
         wcsncpy(buf.data(), cur.c_str(), buf.size() - 1);
         OPENFILENAMEW ofn{};
@@ -148,7 +150,7 @@ namespace {
         ofn.lpstrFile = buf.data();
         ofn.nMaxFile = static_cast<DWORD>(buf.size());
         ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_EXPLORER | OFN_NOCHANGEDIR;
-        if (GetOpenFileNameW(&ofn)) SetWindowText(edit, buf.data());
+        if (GetOpenFileNameW(&ofn)) SetWndText(edit, buf.data());
     }
 
     LRESULT CALLBACK EditItemProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
@@ -194,12 +196,12 @@ namespace {
                     L"Icons (*.ico;*.exe;*.dll;*.png)\0*.ico;*.exe;*.dll;*.png\0All files (*.*)\0*.*\0");
                 return 0;
             case IDC_E_OK: {
-                st->item->name = Trim(GetWindowText(st->edits[0]));
-                st->item->targetPath = Trim(GetWindowText(st->edits[1]));
-                st->item->arguments = Trim(GetWindowText(st->edits[2]));
-                st->item->workingDir = Trim(GetWindowText(st->edits[3]));
-                st->item->customIconPath = Trim(GetWindowText(st->edits[4]));
-                st->item->iconIndex = _wtoi(GetWindowText(st->edits[5]).c_str());
+                st->item->name = Trim(GetWndText(st->edits[0]));
+                st->item->targetPath = Trim(GetWndText(st->edits[1]));
+                st->item->arguments = Trim(GetWndText(st->edits[2]));
+                st->item->workingDir = Trim(GetWndText(st->edits[3]));
+                st->item->customIconPath = Trim(GetWndText(st->edits[4]));
+                st->item->iconIndex = _wtoi(GetWndText(st->edits[5]).c_str());
                 if (st->item->name.empty()) st->item->name = ShortcutManager::DisplayNameForFile(st->item->targetPath);
                 if (st->item->name.empty()) st->item->name = st->item->targetPath;
                 st->ok = true;
@@ -263,12 +265,12 @@ namespace {
         CreateWindowExW(WS_EX_DLGMODALFRAME, L"BUTTON", L"OK", WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_DEFPUSHBUTTON, 0, 0, 10, 10, h, reinterpret_cast<HMENU>(IDC_E_OK), inst, nullptr);
         CreateWindowExW(0, L"BUTTON", L"Cancel", WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON, 0, 0, 10, 10, h, reinterpret_cast<HMENU>(IDC_E_CANCEL), inst, nullptr);
 
-        SetWindowText(st.edits[0], item.name);
-        SetWindowText(st.edits[1], item.isSeparator ? L"" : item.targetPath);
-        SetWindowText(st.edits[2], item.arguments);
-        SetWindowText(st.edits[3], item.workingDir);
-        SetWindowText(st.edits[4], item.customIconPath);
-        SetWindowText(st.edits[5], std::to_wstring(item.iconIndex));
+        SetWndText(st.edits[0], item.name);
+        SetWndText(st.edits[1], item.isSeparator ? L"" : item.targetPath);
+        SetWndText(st.edits[2], item.arguments);
+        SetWndText(st.edits[3], item.workingDir);
+        SetWndText(st.edits[4], item.customIconPath);
+        SetWndText(st.edits[5], std::to_wstring(item.iconIndex));
         for (HWND e : st.edits) SendMessageW(e, EM_SETMARGINS, EC_LEFTMARGIN | EC_RIGHTMARGIN, MAKELONG(S(2), S(2)));
         EditItem_Layout(h, dpi, font);
         EditItem_RefreshType(&st);
@@ -390,7 +392,7 @@ void SettingsWindow::Show(HWND parent, int selectItemIndex) {
 
     if (Platform::SystemUsesLightTheme() == false) {
         const BOOL dark = TRUE;
-        DwmSetWindowAttribute(m_hwnd, 20 /* DWMWA_USE_IMMERSIVE_DARK_MODE */, &dark, sizeof(dark));
+        DwmSetWindowAttribute(m_hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark, sizeof(dark));
     }
 
     m_items = m_config.Items();
@@ -456,7 +458,7 @@ void SettingsWindow::CreateControls() {
         v.erase(std::remove(v.begin(), v.end(), c), v.end());
         m_commonControls.push_back(c);
     }
-    SetWindowText(m_lblPath, L"Configuration: " + m_config.FilePath().wstring());
+    SetWndText(m_lblPath, L"Configuration: " + m_config.FilePath().wstring());
 
     // ---- General ------------------------------------------------------------
     m_chkStartup     = Chk(L"Start NativeDock when I sign in", X + 5, Y + 8, IDC_CHK_STARTUP, Tab::General);
@@ -577,7 +579,7 @@ void SettingsWindow::RefreshMonitorList() {
         if (slash != std::wstring::npos) device = device.substr(slash + 1);
         const RECT& a = monitors[i].monitorArea;
         wchar_t buf[128];
-        swprintf(buf, 128, L"%zu: %s  (%ld x %ld)%ls", i + 1, device.c_str(), a.right - a.left, a.bottom - a.top,
+        swprintf(buf, 128, L"%u: %s  (%ld x %ld)%ls", static_cast<unsigned>(i + 1), device.c_str(), a.right - a.left, a.bottom - a.top,
                  monitors[i].primary ? L"  [primary]" : L"");
         ComboAdd(m_cmbMonitor, buf);
     }
@@ -659,33 +661,33 @@ void SettingsWindow::LoadFromConfig() {
     ComboSel(m_cmbPosition, static_cast<int>(s.position));
     ComboSel(m_cmbAlignment, static_cast<int>(s.alignment));
     TrackPos(m_trMargin, s.edgeMargin);
-    SetWindowText(m_lblMargin, LabelInt(s.edgeMargin, L" px"));
+    SetWndText(m_lblMargin, LabelInt(s.edgeMargin, L" px"));
     Check(m_chkAutoHide, s.autoHide);
     TrackPos(m_trHideDelay, std::clamp(s.hideDelayMs, 100, 2000) / 50);
-    SetWindowText(m_lblHideDelay, LabelInt(s.hideDelayMs, L" ms"));
+    SetWndText(m_lblHideDelay, LabelInt(s.hideDelayMs, L" ms"));
     EnableWindow(m_trHideDelay, s.autoHide);
     EnableWindow(m_lblHideDelay, s.autoHide);
 
     ComboSel(m_cmbTheme, static_cast<int>(s.theme));
     TrackPos(m_trIconSize, static_cast<int>(std::lround(s.iconSize)));
-    SetWindowText(m_lblIconSize, LabelInt(static_cast<int>(std::lround(s.iconSize)), L" px"));
+    SetWndText(m_lblIconSize, LabelInt(static_cast<int>(std::lround(s.iconSize)), L" px"));
     TrackPos(m_trSpacing, static_cast<int>(std::lround(s.iconSpacing)));
-    SetWindowText(m_lblSpacing, LabelInt(static_cast<int>(std::lround(s.iconSpacing)), L" px"));
+    SetWndText(m_lblSpacing, LabelInt(static_cast<int>(std::lround(s.iconSpacing)), L" px"));
     TrackPos(m_trRadius, static_cast<int>(std::lround(s.cornerRadius)));
-    SetWindowText(m_lblRadius, LabelInt(static_cast<int>(std::lround(s.cornerRadius)), L" px"));
+    SetWndText(m_lblRadius, LabelInt(static_cast<int>(std::lround(s.cornerRadius)), L" px"));
     TrackPos(m_trOpacity, static_cast<int>(std::lround(s.backgroundOpacity * 100.0f)));
-    SetWindowText(m_lblOpacity, LabelInt(static_cast<int>(std::lround(s.backgroundOpacity * 100.0f)), L" %"));
+    SetWndText(m_lblOpacity, LabelInt(static_cast<int>(std::lround(s.backgroundOpacity * 100.0f)), L" %"));
     Check(m_chkBlur, s.backgroundBlur);
     Check(m_chkIconShadows, s.iconShadows);
 
     Check(m_chkMagnify, s.enableMagnification);
     TrackPos(m_trMaxMag, static_cast<int>(std::lround(s.maxMagnification * 100.0f)));
-    SetWindowText(m_lblMaxMag, LabelInt(static_cast<int>(std::lround(s.maxMagnification * 100.0f)), L" %"));
+    SetWndText(m_lblMaxMag, LabelInt(static_cast<int>(std::lround(s.maxMagnification * 100.0f)), L" %"));
     TrackPos(m_trRange, static_cast<int>(std::lround(s.magnifyRange * 10.0f)));
     {
         wchar_t buf[32];
         swprintf(buf, 32, L"%.1f icons", s.magnifyRange);
-        SetWindowText(m_lblRange, buf);
+        SetWndText(m_lblRange, buf);
     }
     Check(m_chkBounce, s.enableBounce);
     Check(m_chkTooltips, s.enableTooltips);
@@ -925,7 +927,7 @@ LRESULT SettingsWindow::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
     case WM_HSCROLL: {
         const HWND tr = reinterpret_cast<HWND>(lParam);
         auto upd = [&](HWND t, HWND lbl, const wchar_t* unit, int scale = 1, int div = 1) {
-            if (tr == t) SetWindowText(lbl, LabelInt(TrackPos(t) * scale / div, unit));
+            if (tr == t) SetWndText(lbl, LabelInt(TrackPos(t) * scale / div, unit));
         };
         upd(m_trMargin, m_lblMargin, L" px");
         upd(m_trHideDelay, m_lblHideDelay, L" ms", 50);
@@ -937,7 +939,7 @@ LRESULT SettingsWindow::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
         if (tr == m_trRange) {
             wchar_t buf[32];
             swprintf(buf, 32, L"%.1f icons", TrackPos(m_trRange) / 10.0);
-            SetWindowText(m_lblRange, buf);
+            SetWndText(m_lblRange, buf);
         }
         return 0;
     }

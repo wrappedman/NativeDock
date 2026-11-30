@@ -3,6 +3,7 @@
 
 #include <shlobj.h>
 #include <algorithm>
+#include <iterator>
 #include <cstdarg>
 #include <cstdio>
 #include <cwctype>

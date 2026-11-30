@@ -7,6 +7,8 @@
 #include <shlobj.h>
 #include <algorithm>
 #include <atomic>
+#include <system_error>
+#include <utility>
 
 namespace NativeDock {
 
@@ -21,16 +23,6 @@ std::atomic_bool g_hasOverride{ false };
 std::wstring g_overrideDir;
 
 constexpr int kConfigVersion = 2;
-
-float ClampF(double v, double lo, double hi, float def) {
-    if (v < lo || v > hi) return def;
-    return static_cast<float>(v);
-}
-
-int ClampI(double v, int lo, int hi, int def) {
-    if (v < lo || v > hi) return def;
-    return static_cast<int>(v);
-}
 
 std::wstring GetString(const Json::Value& v, const char* key, const std::wstring& def = {}) {
     const Json::Value& f = v[key];

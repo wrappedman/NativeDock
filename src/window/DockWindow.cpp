@@ -10,12 +10,14 @@
 #include "util/Logger.h"
 
 #include <dwmapi.h>
+#include "common/SdkFallbacks.h"
 #include <windowsx.h>
 #include <shellapi.h>
 #include <commdlg.h>
 #include <ole2.h>
 #include <algorithm>
 #include <cmath>
+#include <utility>
 
 namespace NativeDock {
 
@@ -115,9 +117,9 @@ bool DockWindow::Create() {
         return false;
     }
 
+    // WS_EX_NOREDIRECTIONBITMAP: per-pixel alpha straight from the flip-model swap chain.
     m_hwnd = CreateWindowExW(
-        WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_ACCEPTFILES
-            | 0x00200000 /* WS_EX_NOREDIRECTIONBITMAP: per-pixel alpha from the flip-model swap chain */,
+        WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_ACCEPTFILES | WS_EX_NOREDIRECTIONBITMAP,
         kWindowClassName, kWindowTitle, WS_POPUP,
         0, 0, 320, 96, nullptr, nullptr, m_hInstance, this);
     if (!m_hwnd) {
@@ -130,9 +132,9 @@ bool DockWindow::Create() {
     // Sheet-of-glass: lets Direct2D pixels with alpha 0 be transparent and click-through.
     MARGINS margins = { -1, -1, -1, -1 };
     DwmExtendFrameIntoClientArea(m_hwnd, &margins);
-    DWM_WINDOW_CORNER_PREFERENCE corner = DWMWCP_DONOTROUND;   // Windows 11 only; ignored elsewhere
+    const int corner = DWMWCP_DONOTROUND;   // Windows 11 only; ignored elsewhere (value is a DWORD-sized enum)
     DwmSetWindowAttribute(m_hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, &corner, sizeof(corner));
-    constexpr DWORD kNoBorder = 0xFFFFFFFF;   // DWMWA_COLOR_NONE
+    constexpr DWORD kNoBorder = DWMWA_COLOR_NONE;
     DwmSetWindowAttribute(m_hwnd, DWMWA_BORDER_COLOR, &kNoBorder, sizeof(kNoBorder));
 
     if (!m_renderer->Initialize(m_hwnd)) {

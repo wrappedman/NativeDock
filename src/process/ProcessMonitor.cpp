@@ -8,6 +8,7 @@
 #include <tlhelp32.h>
 #include <algorithm>
 #include <set>
+#include <utility>
 
 namespace NativeDock {
 
