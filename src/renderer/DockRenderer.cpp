@@ -281,10 +281,10 @@ void DockRenderer::Render() {
         float scale = m_anim.GetScale(i);
         float bounce = m_anim.GetBounceOffset(i) * m_dpiScale;
         float drawnSize = iconSize * scale;
-        float offset = (drawnSize - iconSize) * 0.5f;
+        float extra = (drawnSize - iconSize);
 
-        float x = vertical ? (pad - offset) : (cursor - offset);
-        float y = vertical ? (cursor - offset) : (topOffset + pad - offset * 1.4f - bounce);
+        float x = vertical ? (pad - extra * 0.5f) : (cursor);
+        float y = vertical ? (cursor) : (topOffset + pad - extra * 0.85f - bounce);
 
         D2D1_RECT_F iconRect = D2D1::RectF(x, y, x + drawnSize, y + drawnSize);
 
@@ -334,7 +334,7 @@ void DockRenderer::Render() {
             }
         }
 
-        cursor += iconSize + spacing;
+        cursor += drawnSize + spacing;
     }
 
     HRESULT hr = m_renderTarget->EndDraw();
