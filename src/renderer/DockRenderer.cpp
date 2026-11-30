@@ -1011,7 +1011,7 @@ int DockRenderer::HitTest(float xPx, float yPx) {
     const float hi = (m_m.growSign > 0) ? ce + m_m.maxOverflow : ce;
     if (cross < lo || cross > hi) return -1;
     for (int i = 0; i < n; ++i) {
-        const float a = kShadow + m_anim.Along(static_cast<size_t>(i));
+        const float a = m_anim.Along(static_cast<size_t>(i));
         if (along >= a && along <= a + m_layout[i].len) return i;
     }
     return -1;
@@ -1035,7 +1035,7 @@ int DockRenderer::HoverEntry(float xPx, float yPx) {
     const int n = m_model->Count();
     for (int i = 0; i < n; ++i) {
         if (m_layout[i].sep) continue;                    // separators never take the hover
-        const float a = kShadow + m_anim.Along(static_cast<size_t>(i));
+        const float a = m_anim.Along(static_cast<size_t>(i));
         const float d = std::fabs(along - (a + m_layout[i].len * 0.5f));
         if (d < bestDist) { bestDist = d; best = i; }
     }
@@ -1048,14 +1048,9 @@ bool DockRenderer::IsInsidePill(float xPx, float yPx) {
     const float along = AlongFromPoint(xPx, yPx);
     const float cross = CrossFromPoint(xPx, yPx);
     if (cross < m_m.crossStart || cross > m_m.crossStart + m_m.pillCross) return false;
-    float aMin = 1e9f, aMax = -1e9f;
-    const int n = m_model->Count();
-    for (int i = 0; i < n; ++i) {
-        if (i == m_dragEntry) continue;
-        aMin = std::min(aMin, m_anim.Along(static_cast<size_t>(i)));
-        aMax = std::max(aMax, m_anim.Along(static_cast<size_t>(i)) + m_layout[i].len);
-    }
-    return along >= aMin - m_m.pad && along <= aMax + m_m.pad;
+    // Match the fixed painted background. Magnified icons outside it are hit-tested separately.
+    return along >= m_m.baseStart - m_m.pad &&
+           along <= m_m.baseStart + m_m.content + m_m.pad;
 }
 
 int DockRenderer::InsertIndexForAlong(float alongDips, int excludeEntry) {
@@ -1172,17 +1167,10 @@ void DockRenderer::Render() {
     const int n = m_model ? m_model->Count() : 0;
     const auto& s = m_config.Settings();
 
-    // Live pill extents follow the animated layout so the pill breathes with the icons.
-    float aMin = 1e9f, aMax = -1e9f;
-    for (int i = 0; i < n; ++i) {
-        if (i == m_dragEntry) continue;
-        const float a = m_anim.Along(static_cast<size_t>(i));
-        aMin = std::min(aMin, a);
-        aMax = std::max(aMax, a + m_layout[i].len);
-    }
-    if (n == 0 || aMax < aMin) { aMin = m_m.baseStart; aMax = aMin + m_m.content; }
-    const float alongStart = kShadow + aMin - m_m.pad;
-    const float alongEnd = kShadow + aMax + m_m.pad;
+    // The background stays fixed at the unscaled layout, independently of the animated icons.
+    // Its size and position must not follow the magnification wave or its easing frames.
+    const float alongStart = kShadow + m_m.baseStart - m_m.pad;
+    const float alongEnd = kShadow + m_m.baseStart + m_m.content + m_m.pad;
     const D2D1_RECT_F pill = AlongRect(alongStart, alongEnd - alongStart, m_m.crossStart, m_m.pillCross);
     const float radius = std::max(0.0f, std::min({ m_m.radius, m_m.pillCross * 0.5f, (alongEnd - alongStart) * 0.5f }));
 

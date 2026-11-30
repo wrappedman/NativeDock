@@ -65,7 +65,7 @@ namespace {
     constexpr COLORREF kTextDim    = RGB(160, 160, 168);
     constexpr COLORREF kBorder     = RGB(64, 64, 72);
     constexpr COLORREF kBorderHi   = RGB(96, 96, 108);
-    constexpr COLORREF kTrack      = RGB(58, 58, 66);      // slider trough
+    constexpr COLORREF kTrack      = RGB(74, 74, 84);      // slider trough (visible on the page card)
     constexpr COLORREF kTrackFill  = RGB(0, 120, 215);     // slider fill, left of the thumb
 
     HBRUSH g_brWindow = nullptr, g_brPanel = nullptr, g_brHover = nullptr, g_brActive = nullptr,
@@ -192,6 +192,7 @@ namespace {
             break;
         case WM_NCDESTROY:
             SetHotControl(hwnd, false);
+            RemovePropW(hwnd, L"NativeDock.Checked");
             CheckControls().erase(std::remove(CheckControls().begin(), CheckControls().end(), hwnd), CheckControls().end());
             RemoveWindowSubclass(hwnd, HoverProc, sub);
             break;
@@ -279,7 +280,7 @@ namespace {
         RECT r = dis.rcItem;
         const bool disabled = (dis.itemState & ODS_DISABLED) != 0;
         const bool pressed  = (dis.itemState & ODS_SELECTED) != 0;
-        const bool checked  = (dis.itemState & ODS_CHECKED) != 0;
+        const bool checked  = GetPropW(h, L"NativeDock.Checked") != nullptr;
         const bool hot      = IsHotControl(h);
         wchar_t text[128] = { 0 };
         GetWindowTextW(h, text, static_cast<int>(std::size(text)));
@@ -289,10 +290,9 @@ namespace {
         const HFONT oldFont = static_cast<HFONT>(SelectObject(dc, font ? font : GetStockObject(DEFAULT_GUI_FONT)));
 
         if (IsCheckControl(h)) {
-            if (hot && !disabled) {                          // whole row highlights
-                RECT row = r;
-                FillRounded(dc, row, px(6), kBgHover);
-            }
+            // The row is always painted here: an owner-drawn button is erased with the brush
+            // from WM_CTLCOLORBTN, and the default there is the light dialog face colour.
+            FillRect(dc, &r, (hot && !disabled) ? g_brHover : g_brPanel);
             const int box = px(18);
             RECT b{ r.left + px(4), r.top + (r.bottom - r.top - box) / 2, 0, 0 };
             b.right = b.left + box;
@@ -421,7 +421,10 @@ namespace {
         s.resize(static_cast<size_t>(std::max(0, got)));
         return s;
     }
-    bool IsChecked(HWND h) { return SendMessageW(h, BM_GETCHECK, 0, 0) == BST_CHECKED; }
+    bool IsChecked(HWND h) {
+        return IsCheckControl(h) ? GetPropW(h, L"NativeDock.Checked") != nullptr
+                                 : SendMessageW(h, BM_GETCHECK, 0, 0) == BST_CHECKED;
+    }
     // Fingerprint of the dock item list, used to notice whether an operation on the
     // "Dock Items" tab really changed something (its dialogs can simply be cancelled).
     std::wstring ItemsSignature(const std::vector<DockItemConfig>& items) {
@@ -442,12 +445,22 @@ namespace {
     // Checkboxes are the BUTTON class with an auto-check box type (BS_TYPEMASK = 0x0F).
     bool IsAutoCheckbox(HWND h) {
         if (!h) return false;
+        if (IsCheckControl(h)) return true;
         wchar_t cls[16] = { 0 };
         if (!GetClassNameW(h, cls, 16) || wcscmp(cls, L"Button") != 0) return false;
         const LONG_PTR type = GetWindowLongPtrW(h, GWL_STYLE) & 0x0FL;
         return type == BS_AUTOCHECKBOX || type == BS_CHECKBOX || type == BS_AUTO3STATE;
     }
-    void Check(HWND h, bool on) { SendMessageW(h, BM_SETCHECK, on ? BST_CHECKED : BST_UNCHECKED, 0); }
+    void Check(HWND h, bool on) {
+        if (IsCheckControl(h)) {
+            // BS_OWNERDRAW is not a checkbox type; keep its state ourselves.
+            if (on) SetPropW(h, L"NativeDock.Checked", reinterpret_cast<HANDLE>(1));
+            else RemovePropW(h, L"NativeDock.Checked");
+            InvalidateRect(h, nullptr, FALSE);
+        } else {
+            SendMessageW(h, BM_SETCHECK, on ? BST_CHECKED : BST_UNCHECKED, 0);
+        }
+    }
     int  ComboSel(HWND h) { return static_cast<int>(SendMessageW(h, CB_GETCURSEL, 0, 0)); }
     void ComboSel(HWND h, int i) { SendMessageW(h, CB_SETCURSEL, static_cast<WPARAM>(i), 0); }
     void ComboAdd(HWND h, const wchar_t* s) { SendMessageW(h, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(s)); }
@@ -584,6 +597,8 @@ namespace {
             }
             break;
         }
+        case WM_CTLCOLORBTN:            // owner-drawn buttons are erased with this brush
+            return reinterpret_cast<LRESULT>(g_brWindow);
         case WM_DPICHANGED:
             EditItem_Layout(hwnd, HIWORD(wParam), st->font);
             return 0;
@@ -1012,6 +1027,7 @@ void SettingsWindow::DestroyControls() {
 
 void SettingsWindow::ShowTab(Tab tab) {
     m_tab = tab;
+    if (m_tabCtrl) InvalidateRect(m_tabCtrl, nullptr, FALSE);
     for (int t = 0; t < TabCount; ++t) {
         for (HWND h : m_controls[t]) ShowWindow(h, (t == static_cast<int>(tab)) ? SW_SHOW : SW_HIDE);
     }
@@ -1114,6 +1130,12 @@ void SettingsWindow::LoadFromConfig() {
     RefreshMonitorList();
     ComboSel(m_cmbMonitor, std::clamp(s.monitorIndex, 0, std::max(0, static_cast<int>(SendMessageW(m_cmbMonitor, CB_GETCOUNT, 0, 0)) - 1)));
     ComboSel(m_cmbPosition, static_cast<int>(s.position));
+    // Populate this list before selecting: programmatic CB_SETCURSEL does not send CBN_SELCHANGE.
+    const bool vertical = s.position != DockPosition::Bottom;
+    SendMessageW(m_cmbAlignment, CB_RESETCONTENT, 0, 0);
+    ComboAdd(m_cmbAlignment, vertical ? L"Top" : L"Left");
+    ComboAdd(m_cmbAlignment, L"Center");
+    ComboAdd(m_cmbAlignment, vertical ? L"Bottom" : L"Right");
     ComboSel(m_cmbAlignment, static_cast<int>(s.alignment));
     TrackPos(m_trMargin, s.edgeMargin);
     SetWndText(m_lblMargin, LabelInt(s.edgeMargin, L" px"));
@@ -1390,8 +1412,17 @@ LRESULT CALLBACK SettingsWindow::WindowProc(HWND hwnd, UINT msg, WPARAM wParam, 
 // mouse messages (subclass): repaint the strip when the pointer moves over it or leaves it.
 LRESULT CALLBACK SettingsWindow::TabStripProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam,
                                               UINT_PTR subclass, DWORD_PTR self) {
-    (void)self;
+    auto* window = reinterpret_cast<SettingsWindow*>(self);
     switch (msg) {
+    case WM_ERASEBKGND:
+        return 1;
+    case WM_PAINT: {
+        PAINTSTRUCT ps{};
+        HDC dc = BeginPaint(hwnd, &ps);
+        if (window) PaintTabStrip(hwnd, dc, window->m_font, window->m_fontBold);
+        EndPaint(hwnd, &ps);
+        return 0;
+    }
     case WM_MOUSEMOVE: {
         TRACKMOUSEEVENT tme{};
         tme.cbSize = sizeof(tme);
@@ -1462,14 +1493,6 @@ LRESULT SettingsWindow::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
     }
     case WM_NOTIFY: {
         auto* nmhdr = reinterpret_cast<NMHDR*>(lParam);
-        if (nmhdr->idFrom == IDC_TAB && nmhdr->code == NM_CUSTOMDRAW) {
-            auto* cd = reinterpret_cast<NMCUSTOMDRAW*>(lParam);
-            if (cd->dwDrawStage == CDDS_PREPAINT || cd->dwDrawStage == CDDS_PREERASE) {
-                PaintTabStrip(m_tabCtrl, cd->hdc, m_font, m_fontBold);
-                return CDRF_SKIPDEFAULT;                     // not a pixel of the classic look
-            }
-            return CDRF_DODEFAULT;
-        }
         if (nmhdr->code == NM_CUSTOMDRAW && nmhdr->idFrom != IDC_TAB) {   // the sliders
             auto* cd = reinterpret_cast<NMCUSTOMDRAW*>(lParam);
             if (cd->dwDrawStage == CDDS_PREPAINT) return CDRF_NOTIFYITEMDRAW;
@@ -1524,6 +1547,9 @@ LRESULT SettingsWindow::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
         }
         break;
     }
+    case WM_CTLCOLORBTN: {              // background of the owner-drawn buttons (see WM_DRAWITEM)
+        return reinterpret_cast<LRESULT>(g_brPanel);
+    }
     case WM_CTLCOLORLISTBOX: {          // the drop-down list of every combo box
         HDC dc = reinterpret_cast<HDC>(wParam);
         SetTextColor(dc, kTextMain);
@@ -1542,11 +1568,10 @@ LRESULT SettingsWindow::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
             ~LiveGuard() { if (on && w) w->ApplyLive(); }
         } live{ this, (code == CBN_SELCHANGE) ||
                        (code == BN_CLICKED && IsAutoCheckbox(reinterpret_cast<HWND>(lParam))) };
-        // BS_OWNERDRAW buttons keep the check state but do not toggle it themselves.
+        // Owner-drawn checkboxes store and toggle their own state.
         const HWND ctrl = reinterpret_cast<HWND>(lParam);
         if (code == BN_CLICKED && IsCheckControl(ctrl)) {
-            SendMessageW(ctrl, BM_SETCHECK, IsChecked(ctrl) ? BST_UNCHECKED : BST_CHECKED, 0);
-            InvalidateRect(ctrl, nullptr, FALSE);
+            Check(ctrl, !IsChecked(ctrl));
         }
         if (id == IDC_BTN_OK || id == IDOK) {              // Done: keep what was applied live
             if (SaveToConfig()) Close();
@@ -1589,7 +1614,8 @@ LRESULT SettingsWindow::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
             ComboAdd(m_cmbAlignment, vertical ? L"Top" : L"Left");
             ComboAdd(m_cmbAlignment, L"Center");
             ComboAdd(m_cmbAlignment, vertical ? L"Bottom" : L"Right");
-            ComboSel(m_cmbAlignment, 1);
+            ComboSel(m_cmbAlignment, static_cast<int>(m_config.Settings().alignment));
+            InvalidateRect(m_cmbAlignment, nullptr, FALSE);
             return 0;
         }
         switch (id) {

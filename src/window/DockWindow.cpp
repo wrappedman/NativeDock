@@ -736,8 +736,8 @@ void DockWindow::UpdateDwmBlur() {
     }
     if (!want && !m_hasBlurRect) return;   // nothing to switch off
 
-    // Mask the blur to the live pill rectangle (client pixels). Only the region changes while
-    // the pill breathes with magnification; DwmEnableBlurBehindWindow copies the region.
+    // Mask the blur to the painted pill rectangle (client pixels).
+    // DwmEnableBlurBehindWindow copies the region.
     DWM_BLURBEHIND bb{};
     bb.fEnable = want;
     if (want) {
