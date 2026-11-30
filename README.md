@@ -119,4 +119,6 @@ tools/xcompile.sh           cross-compile check with Zig's MinGW-w64 (Linux/macO
 - The frosted glass uses DWM's undocumented `SetWindowCompositionAttribute` accent policy
   (stable since Windows 10 1803); without it the pill is drawn with a plain translucent fill.
 - Vertical docks draw tooltips horizontally (not rotated).
+- With *auto-hide* enabled the dock is shown for 3 s after start / a settings change and then slides
+  away; move the mouse to the bottom (or left/right) edge of the screen to reveal it, as on macOS.
 - `resources/sample.png` referenced by the design brief is not part of the repository.

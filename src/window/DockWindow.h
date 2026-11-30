@@ -121,6 +121,7 @@ private:
     bool m_menuOpen = false;
     bool m_oleDragging = false;
     bool m_manuallyHidden = false;
+    DWORD m_hideDelayOverrideMs = 0;   // one-shot delay for ScheduleHide (grace period after start)
     bool m_taskbarHiddenByUs = false;
     bool m_safeMode = false;         // --safe (see SetSafeMode)
     DockRenderer::SwapChainMode m_renderMode = DockRenderer::SwapChainMode::Auto;   // --render

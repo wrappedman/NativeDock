@@ -111,7 +111,7 @@ bool DockWindow::Create() {
     ND_STEP(L"RegisterClassEx(NativeDockWindowClass)");
     WNDCLASSEXW wc{};
     wc.cbSize = sizeof(WNDCLASSEXW);
-    wc.style = CS_HREDRAW | CS_VREDRAW | CS_DROPSHADOW;
+    wc.style = CS_HREDRAW | CS_VREDRAW;   // no CS_DROPSHADOW: it outlines the whole (mostly transparent) window
     wc.lpfnWndProc = DockWindow::WindowProc;
     wc.hInstance = m_hInstance;
     wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
@@ -204,6 +204,19 @@ bool DockWindow::Create() {
 
     ND_STEP(L"ApplySettings (layout, position, size)");
     ApplySettings();
+    {
+        const auto& s = m_config.Settings();
+        ND_LOGI(Format(L"settings: autoHide=%ls (hide after %d ms) position=%d alignment=%d edgeMargin=%d alwaysOnTop=%ls "
+                       L"iconSize=%.0f spacing=%.0f minDockLength=%.0f magnify=%ls x%.1f range=%.1f "
+                       L"blur=%ls opacity=%.2f cornerRadius=%.0f showSettingsButton=%ls hideTaskbar=%ls monitor=%d items=%u",
+                       s.autoHide ? L"yes" : L"no", s.hideDelayMs, static_cast<int>(s.position), static_cast<int>(s.alignment),
+                       s.edgeMargin, s.alwaysOnTop ? L"yes" : L"no",
+                       static_cast<double>(s.iconSize), static_cast<double>(s.iconSpacing), static_cast<double>(s.minDockLength),
+                       s.enableMagnification ? L"yes" : L"no", static_cast<double>(s.maxMagnification), static_cast<double>(s.magnifyRange),
+                       s.backgroundBlur ? L"yes" : L"no", static_cast<double>(s.backgroundOpacity), static_cast<double>(s.cornerRadius),
+                       s.showSettingsButton ? L"yes" : L"no", s.hideTaskbar ? L"yes" : L"no", s.monitorIndex,
+                       static_cast<unsigned>(m_config.Items().size())));
+    }
     ND_LOGI(L"DockWindow::Create finished");
     return true;
 }
@@ -624,7 +637,12 @@ void DockWindow::ApplySettings() {
     UpdateProcessTimer();
     UpdatePositionAndSize();
     StartAnimTimer();
-    if (m_config.Settings().autoHide && !m_safeMode) ScheduleHide();   // hide after the delay even without any mouse movement
+    if (m_config.Settings().autoHide && !m_safeMode) {
+        m_hideDelayOverrideMs = 3000;   // let the user see where the dock is before it auto-hides
+        ScheduleHide();                 // then hide even without any mouse movement
+    } else if (m_anim.IsHiddenTarget() && !m_manuallyHidden) {
+        SetHidden(false);               // auto-hide switched off: come back (unless hidden by hand)
+    }
     UpdateInputTransparency();
 }
 
@@ -1377,9 +1395,12 @@ void DockWindow::SetHidden(bool hidden) {
 
 void DockWindow::ScheduleHide() {
     const auto& s = m_config.Settings();
+    const DWORD overrideMs = m_hideDelayOverrideMs;
+    m_hideDelayOverrideMs = 0;
     if (!s.autoHide || m_drag.active || m_menuOpen || m_oleDragging) return;
     KillTimer(m_hwnd, TIMER_HIDE_DELAY);
-    SetTimer(m_hwnd, TIMER_HIDE_DELAY, static_cast<UINT>(std::max(150, s.hideDelayMs)), nullptr);
+    const UINT delay = overrideMs ? overrideMs : static_cast<UINT>(std::max(150, s.hideDelayMs));
+    SetTimer(m_hwnd, TIMER_HIDE_DELAY, delay, nullptr);
 }
 
 void DockWindow::CancelHide() {
@@ -1393,7 +1414,7 @@ void DockWindow::CheckRevealZone() {
     const MonitorInfo mon = DisplayManager::GetMonitorForWindow(m_hwnd);
     const RECT& area = mon.monitorArea;      // the physical screen edge (not the work area: the
                                              // taskbar may occupy the last rows of the screen)
-    constexpr LONG kRevealPx = 3;
+    constexpr LONG kRevealPx = 5;
     bool reveal = false;
     switch (m_config.Settings().position) {
     case DockPosition::Bottom:
@@ -1407,6 +1428,7 @@ void DockWindow::CheckRevealZone() {
         break;
     }
     if (reveal) {
+        ND_LOGI(L"auto-hide: cursor at the screen edge - showing the dock");
         m_manuallyHidden = false;
         SetHidden(false);
     }
