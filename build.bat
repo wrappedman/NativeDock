@@ -38,11 +38,14 @@ echo.
 
 if not exist "%TOOLCHAIN_DIR%" mkdir "%TOOLCHAIN_DIR%"
 set "ZIP_PATH=%TOOLCHAIN_DIR%\w64devkit.zip"
-set "DOWNLOAD_URL=https://github.com/skeeto/w64devkit/releases/download/v1.23.0/w64devkit-x64-1.23.0.zip"
 
 powershell -NoProfile -ExecutionPolicy Bypass -Command ^
     "[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12; " ^
-    "Invoke-WebRequest -Uri '%DOWNLOAD_URL%' -OutFile '%ZIP_PATH%' -UseBasicParsing"
+    "$rel = Invoke-RestMethod -Uri 'https://api.github.com/repos/skeeto/w64devkit/releases/latest' -Headers @{'User-Agent'='NativeDock-Builder'}; " ^
+    "$asset = $rel.assets | Where-Object { $_.name -match '^w64devkit-x64-.*\.zip$' } | Select-Object -First 1; " ^
+    "if (-not $asset) { throw 'Could not find w64devkit-x64 zip asset in latest release.' }; " ^
+    "Write-Host ('Downloading ' + $asset.name + '...'); " ^
+    "Invoke-WebRequest -Uri $asset.browser_download_url -OutFile '%ZIP_PATH%' -UseBasicParsing"
 
 if %ERRORLEVEL% NEQ 0 (
     echo [ERROR] Failed to download w64devkit. Please check your internet connection.
