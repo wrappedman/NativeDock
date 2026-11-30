@@ -29,6 +29,10 @@ public:
     bool Create();
     void Show();
     HWND GetHwnd() const { return m_hwnd; }
+    // --safe: opaque window, no blur, no click-through, no auto-hide (isolates compositing issues).
+    void SetSafeMode(bool on) { m_safeMode = on; }
+    // Why Create() failed (shown by ApplicationCore next to the log path).
+    const std::wstring& StartupError() const { return m_startupError; }
     bool PreTranslateMessage(const MSG& msg);
     void Shutdown();
 
@@ -116,6 +120,8 @@ private:
     bool m_oleDragging = false;
     bool m_manuallyHidden = false;
     bool m_taskbarHiddenByUs = false;
+    bool m_safeMode = false;         // --safe (see SetSafeMode)
+    std::wstring m_startupError;     // failure text of the last Create() attempt
     bool m_composed = true;          // DWM composition enabled (per-pixel alpha available)
     bool m_blurApplied = false;      // accent blur currently switched on for the window
     bool m_accentAvailable = true;   // user32!SetWindowCompositionAttribute found

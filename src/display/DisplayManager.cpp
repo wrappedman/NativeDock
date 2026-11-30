@@ -19,6 +19,7 @@ BOOL CALLBACK MonitorEnumProc(HMONITOR hMonitor, HDC, LPRECT, LPARAM lParam) {
         info.workArea = mi.rcWork;
         info.monitorArea = mi.rcMonitor;
         info.primary = (mi.dwFlags & MONITORINFOF_PRIMARY) != 0;
+        info.device = mi.szDevice;
         info.dpi = DisplayManager::DpiForMonitor(hMonitor);
         list->push_back(info);
     }

@@ -103,13 +103,17 @@ bool DockRenderer::CreateDeviceResources() {
         hr = D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr,
                                D3D11_CREATE_DEVICE_BGRA_SUPPORT, nullptr, 0, D3D11_SDK_VERSION,
                                m_d3d.GetAddressOf(), &level, nullptr);
-        if (FAILED(hr)) {
-            ND_LOGW(L"no hardware D3D11 device, falling back to WARP");
+        const bool warp = FAILED(hr);
+        if (warp) {
+            ND_LOGW(Format(L"D3D11CreateDevice(hardware) failed 0x%08lX - falling back to WARP (software rasteriser)",
+                           static_cast<unsigned long>(hr)));
             hr = D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr,
                                    D3D11_CREATE_DEVICE_BGRA_SUPPORT, nullptr, 0, D3D11_SDK_VERSION,
                                    m_d3d.GetAddressOf(), &level, nullptr);
         }
         if (FAILED(hr)) return Fail(L"D3D11CreateDevice", hr);
+        ND_LOGI(Format(L"D3D11 device created (%ls), feature level 0x%04X", warp ? L"WARP software" : L"hardware GPU",
+                       static_cast<unsigned>(level)));
     }
 
     if (!m_d2dDevice) {
@@ -137,6 +141,13 @@ bool DockRenderer::CreateDeviceResources() {
         if (FAILED(hr)) return Fail(L"IDXGIDevice::GetAdapter", hr);
         hr = adapter->GetParent(__uuidof(IDXGIFactory2), reinterpret_cast<void**>(factory.GetAddressOf()));
         if (FAILED(hr)) return Fail(L"IDXGIAdapter::GetParent(IDXGIFactory2)", hr);
+        DXGI_ADAPTER_DESC ad{};
+        if (SUCCEEDED(adapter->GetDesc(&ad))) {
+            m_adapterName = ad.Description;
+            ND_LOGI(Format(L"adapter: %ls (vendor 0x%04X device 0x%04X), dedicated video memory %u MB",
+                           ad.Description, static_cast<unsigned>(ad.VendorId), static_cast<unsigned>(ad.DeviceId),
+                           static_cast<unsigned>(ad.DedicatedVideoMemory / (1024u * 1024u))));
+        }
 
         DXGI_SWAP_CHAIN_DESC1 desc{};
         desc.Width = std::max<UINT>(1, m_width);
@@ -150,8 +161,20 @@ bool DockRenderer::CreateDeviceResources() {
         desc.Scaling = DXGI_SCALING_NONE;
 
         hr = factory->CreateSwapChainForHwnd(m_d3d.Get(), m_hwnd, &desc, nullptr, nullptr, m_swapChain.GetAddressOf());
-        if (FAILED(hr)) return Fail(L"IDXGIFactory2::CreateSwapChainForHwnd", hr);
+        if (FAILED(hr)) {
+            ND_LOGE(Format(L"CreateSwapChainForHwnd failed for hwnd=%p exStyle=0x%08lX, requested %ux%u alphaMode=%d effect=%d scaling=%d",
+                           static_cast<void*>(m_hwnd), static_cast<unsigned long>(GetWindowLongPtrW(m_hwnd, GWL_EXSTYLE)),
+                           desc.Width, desc.Height, static_cast<int>(desc.AlphaMode), static_cast<int>(desc.SwapEffect),
+                           static_cast<int>(desc.Scaling)));
+            return Fail(L"IDXGIFactory2::CreateSwapChainForHwnd", hr);
+        }
         factory->MakeWindowAssociation(m_hwnd, DXGI_MWA_NO_ALT_ENTER);
+        DXGI_SWAP_CHAIN_DESC1 act{};
+        if (SUCCEEDED(m_swapChain->GetDesc1(&act))) {
+            ND_LOGI(Format(L"swap chain created: %ux%u format=%d alphaMode=%d swapEffect=%d scaling=%d buffers=%u",
+                           act.Width, act.Height, static_cast<int>(act.Format), static_cast<int>(act.AlphaMode),
+                           static_cast<int>(act.SwapEffect), static_cast<int>(act.Scaling), act.BufferCount));
+        }
     }
 
     return CreateTargetBitmap();
@@ -159,7 +182,11 @@ bool DockRenderer::CreateDeviceResources() {
 
 bool DockRenderer::CreateTargetBitmap() {
     m_target.Reset();
-    if (!m_dc || !m_swapChain || m_width == 0 || m_height == 0) return false;
+    if (!m_dc || !m_swapChain || m_width == 0 || m_height == 0) {
+        if (m_earlyLogs++ < 3) ND_LOGW(Format(L"CreateTargetBitmap skipped: context=%ls swapChain=%ls size=%ux%u",
+                                              m_dc ? L"ok" : L"none", m_swapChain ? L"ok" : L"none", m_width, m_height));
+        return false;
+    }
 
     ComPtr<IDXGISurface> surface;
     HRESULT hr = m_swapChain->GetBuffer(0, IID_PPV_ARGS(surface.GetAddressOf()));
@@ -172,6 +199,10 @@ bool DockRenderer::CreateTargetBitmap() {
     hr = m_dc->CreateBitmapFromDxgiSurface(surface.Get(), &props, m_target.GetAddressOf());
     if (FAILED(hr)) return Fail(L"ID2D1DeviceContext::CreateBitmapFromDxgiSurface", hr);
     m_dc->SetTarget(m_target.Get());
+    if (m_targetLogs++ < 2) {
+        ND_LOGI(Format(L"render target bitmap ready: %ux%u px, alpha mode %d, dpi %u", m_width, m_height,
+                       static_cast<int>(props.pixelFormat.alphaMode), m_dpi));
+    }
     return true;
 }
 
@@ -747,8 +778,14 @@ bool DockRenderer::EntryIsRunning(int i) const {
 // Drawing
 // ---------------------------------------------------------------------------
 void DockRenderer::Render() {
-    if (!CreateDeviceResources() || !m_dc || !m_target) return;
-    if (m_width == 0 || m_height == 0) return;
+    if (!CreateDeviceResources() || !m_dc || !m_target) {
+        if (m_earlyLogs++ < 3) ND_LOGW(L"Render() skipped: no device context / target bitmap (see the errors above)");
+        return;
+    }
+    if (m_width == 0 || m_height == 0) {
+        if (m_earlyLogs++ < 3) ND_LOGW(Format(L"Render() skipped: client size is %ux%u", m_width, m_height));
+        return;
+    }
 
     const float availAlong = Dip(m_m.vertical ? m_height : m_width, m_dpi) - 2 * kShadow;
     ComputeMetrics(m_dpi, availAlong);
@@ -890,20 +927,41 @@ void DockRenderer::Render() {
 
     dc->SetTransform(D2D1::Matrix3x2F::Identity());
     const HRESULT hr = dc->EndDraw();
+    m_lastEndDrawHr = hr;
     if (hr == D2DERR_RECREATE_TARGET) {
+        ND_LOGW(L"EndDraw: D2DERR_RECREATE_TARGET - recreating the device resources");
         DiscardDeviceResources();
         return;
     }
     if (FAILED(hr)) Fail(L"ID2D1DeviceContext::EndDraw", hr);
     if (m_swapChain) {
         const HRESULT pr = m_swapChain->Present(0, 0);
+        m_lastPresentHr = pr;
         if (pr == DXGI_ERROR_DEVICE_REMOVED || pr == DXGI_ERROR_DEVICE_RESET) {
             Fail(L"IDXGISwapChain::Present", pr);
             DiscardDeviceResources();
         } else if (SUCCEEDED(pr) && hr == S_OK) {
             ++m_frames;   // a complete frame reached the screen
         }
+        if (FAILED(hr) || FAILED(pr) || m_frameLogs < 3) {
+            ++m_frameLogs;
+            ND_LOGI(Format(L"frame #%u: %ux%u px, EndDraw=0x%08lX Present=0x%08lX%ls", m_frames, m_width, m_height,
+                           static_cast<unsigned long>(hr), static_cast<unsigned long>(pr),
+                           pr == DXGI_STATUS_OCCLUDED ? L"  <- DXGI_STATUS_OCCLUDED: the window is hidden or fully covered, nothing reaches the screen" : L""));
+            if (m_frameLogs == 1 && SUCCEEDED(pr)) ND_STEP(L"first frame presented");
+        }
     }
+}
+
+std::wstring DockRenderer::Diagnostics() const {
+    std::wstring s = L"adapter=" + (m_adapterName.empty() ? std::wstring(L"?") : m_adapterName);
+    s += L", d3d=" + std::wstring(m_d3d ? L"ok" : L"none") + L", context=" + std::wstring(m_dc ? L"ok" : L"none") +
+         L", target=" + std::wstring(m_target ? L"ok" : L"none") + L", swapChain=" + std::wstring(m_swapChain ? L"ok" : L"none");
+    s += Format(L", back buffer %ux%u, dpi %u, transparent=%ls, fill brush=%ls, entries=%d, lastEndDraw=0x%08lX, lastPresent=0x%08lX",
+                m_width, m_height, m_dpi, m_transparent ? L"yes" : L"no", m_brFill ? L"ok" : L"MISSING",
+                m_model ? m_model->Count() : 0,
+                static_cast<unsigned long>(m_lastEndDrawHr), static_cast<unsigned long>(m_lastPresentHr));
+    return s;
 }
 
 void DockRenderer::DrawPill(ID2D1DeviceContext* dc, const D2D1_RECT_F& pill, float radius) {

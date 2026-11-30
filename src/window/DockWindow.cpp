@@ -99,11 +99,16 @@ void DockWindow::Shutdown() {
 }
 
 bool DockWindow::Create() {
+    m_startupError.clear();
+
+    ND_STEP(L"IconManager::Initialize (WIC factory)");
     if (!m_iconMgr.Initialize()) {
-        ND_LOGE(L"IconManager::Initialize failed (WIC unavailable)");
+        m_startupError = L"IconManager::Initialize failed (Windows Imaging Component unavailable).";
+        ND_LOGE(m_startupError);
         return false;
     }
 
+    ND_STEP(L"RegisterClassEx(NativeDockWindowClass)");
     WNDCLASSEXW wc{};
     wc.cbSize = sizeof(WNDCLASSEXW);
     wc.style = CS_HREDRAW | CS_VREDRAW | CS_DROPSHADOW;
@@ -112,48 +117,63 @@ bool DockWindow::Create() {
     wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
     wc.hbrBackground = nullptr;
     wc.lpszClassName = kWindowClassName;
-    if (!RegisterClassExW(&wc) && GetLastError() != ERROR_CLASS_ALREADY_EXISTS) {
-        ND_LOGE(L"RegisterClassEx failed");
+    const ATOM atom = RegisterClassExW(&wc);
+    if (!atom && GetLastError() != ERROR_CLASS_ALREADY_EXISTS) {
+        m_startupError = L"RegisterClassEx failed, error " + std::to_wstring(GetLastError());
+        ND_LOGE(m_startupError);
         return false;
     }
+    ND_LOGI(L"window class registered (atom " + std::to_wstring(atom) + L")");
 
+    ND_STEP(L"DwmIsCompositionEnabled");
     // WS_EX_NOREDIRECTIONBITMAP: per-pixel alpha straight from the flip-model swap chain.
     // Per-pixel transparency relies on DWM composition. Without it (classic theme, Server Core-like
-    // sessions) the dock is drawn opaque on a solid background instead of vanishing.
+    // sessions) - and in --safe mode - the dock is drawn opaque on a solid background.
     BOOL composed = FALSE;
-    m_composed = SUCCEEDED(DwmIsCompositionEnabled(&composed)) && composed;
-    ND_LOGI(std::wstring(L"DWM composition: ") + (m_composed ? L"enabled" : L"DISABLED (opaque fallback)"));
+    const HRESULT compHr = DwmIsCompositionEnabled(&composed);
+    m_composed = SUCCEEDED(compHr) && composed && !m_safeMode;
+    ND_LOGI(Format(L"DwmIsCompositionEnabled hr=0x%08lX composed=%d -> per-pixel alpha %ls",
+                   static_cast<unsigned long>(compHr), static_cast<int>(composed),
+                   m_composed ? L"ON (WS_EX_NOREDIRECTIONBITMAP + premultiplied swap chain)" : L"OFF (opaque window)"));
 
+    ND_STEP(L"CreateWindowEx");
     DWORD exStyle = WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_ACCEPTFILES;
     if (m_composed) exStyle |= WS_EX_NOREDIRECTIONBITMAP;   // alpha straight from the flip-model swap chain
     m_hwnd = CreateWindowExW(
         exStyle, kWindowClassName, kWindowTitle, WS_POPUP,
         0, 0, 320, 96, nullptr, nullptr, m_hInstance, this);
     if (!m_hwnd) {
-        ND_LOGE(L"CreateWindowEx failed: " + std::to_wstring(GetLastError()));
+        m_startupError = L"CreateWindowEx failed, error " + std::to_wstring(GetLastError());
+        ND_LOGE(m_startupError);
         return false;
     }
-
+    ND_LOGI(Format(L"window created: hwnd=%p exStyle=0x%08lX style=0x%08lX dpi=%u",
+                   static_cast<void*>(m_hwnd), static_cast<unsigned long>(exStyle),
+                   static_cast<unsigned long>(GetWindowLongPtrW(m_hwnd, GWL_STYLE)), CurrentDpi()));
     m_dpi = CurrentDpi();
 
-    // Sheet-of-glass: lets Direct2D pixels with alpha 0 be transparent and click-through.
+    ND_STEP(L"DwmExtendFrameIntoClientArea / window attributes");
+    HRESULT frameHr = S_OK;
     if (m_composed) {
+        // Sheet-of-glass: lets Direct2D pixels with alpha 0 be transparent and click-through.
         MARGINS margins = { -1, -1, -1, -1 };
-        DwmExtendFrameIntoClientArea(m_hwnd, &margins);
+        frameHr = DwmExtendFrameIntoClientArea(m_hwnd, &margins);
+        ND_LOGHR("DwmExtendFrameIntoClientArea", frameHr);
     }
     const int corner = DWMWCP_DONOTROUND;   // Windows 11 only; ignored elsewhere (value is a DWORD-sized enum)
     DwmSetWindowAttribute(m_hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, &corner, sizeof(corner));
     constexpr DWORD kNoBorder = DWMWA_COLOR_NONE;
     DwmSetWindowAttribute(m_hwnd, DWMWA_BORDER_COLOR, &kNoBorder, sizeof(kNoBorder));
 
+    ND_STEP(L"DockRenderer::Initialize (D2D + DirectWrite factories)");
     m_renderer->SetTransparentWindow(m_composed);
     if (!m_renderer->Initialize(m_hwnd)) {
-        const std::wstring err = m_renderer->LastError();
-        ND_LOGE(L"DockRenderer::Initialize failed: " + err);
-        MessageBoxW(nullptr, (L"NativeDock could not start: " + err + L"\n\nDirect2D / DirectWrite are required (Windows 8.1 or later).").c_str(),
-                    L"NativeDock", MB_OK | MB_ICONERROR);
-        return false;
+        m_startupError = L"DockRenderer::Initialize: " + m_renderer->LastError();
+        ND_LOGE(m_startupError);
+        return false;   // ApplicationCore shows the message box with this text and the log path
     }
+
+    ND_STEP(L"DockRenderer::Resize (creates the D3D11 device + swap chain on first use)");
     {
         // The window may have received WM_SIZE before the renderer was initialised.
         RECT cr{};
@@ -161,19 +181,26 @@ bool DockWindow::Create() {
         m_renderer->Resize(static_cast<UINT>(std::max(0L, cr.right)), static_cast<UINT>(std::max(0L, cr.bottom)));
     }
 
+    ND_STEP(L"register OLE drop target + timers");
     m_renderer->SetBlur(m_config.Settings().backgroundBlur && m_composed && m_accentAvailable);
-
     RegisterDropTarget();
     m_taskbarCreatedMsg = RegisterWindowMessageW(L"TaskbarCreated");
     SetTimer(m_hwnd, TIMER_CURSOR, 50, nullptr);   // click-through bookkeeping (see UpdateInputTransparency)
     SetTimer(m_hwnd, TIMER_DIAG, 3000, nullptr);   // did we ever present a frame?
 
+    ND_STEP(L"TrayManager::Initialize");
     if (!m_tray.Initialize(m_hwnd, m_hInstance)) {
         ND_LOGW(L"tray icon unavailable");
+    } else {
+        ND_LOGI(L"tray icon created");
     }
 
+    ND_STEP(L"ProcessMonitor::Refresh");
     m_procMon.Refresh();
+
+    ND_STEP(L"ApplySettings (layout, position, size)");
     ApplySettings();
+    ND_LOGI(L"DockWindow::Create finished");
     return true;
 }
 
@@ -194,8 +221,14 @@ void DockWindow::Show() {
     if (!m_hwnd) return;
     ShowWindow(m_hwnd, SW_SHOWNA);
     m_visible = true;
-    UpdateWindow(m_hwnd);
+    UpdateWindow(m_hwnd);          // synchronous WM_PAINT -> first frame
     UpdateDwmBlur();
+    RECT wr{};
+    GetWindowRect(m_hwnd, &wr);
+    ND_LOGI(Format(L"Show(): visible=%ls rect=%ld,%ld - %ld,%ld, frames so far=%u, exStyle=0x%08lX",
+                   IsWindowVisible(m_hwnd) ? L"yes" : L"NO", wr.left, wr.top, wr.right, wr.bottom,
+                   m_renderer ? m_renderer->FrameCount() : 0u,
+                   static_cast<unsigned long>(GetWindowLongPtrW(m_hwnd, GWL_EXSTYLE))));
 }
 
 // ---------------------------------------------------------------------------
@@ -424,29 +457,46 @@ LRESULT DockWindow::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
             return 0;
         case TIMER_DIAG: {
             KillTimer(m_hwnd, TIMER_DIAG);
-            RECT wr{};
+            Logger::StopWatchdog();   // startup is over (one way or another)
+            RECT wr{}, cr{};
             GetWindowRect(m_hwnd, &wr);
-            const HWND onMonitor = MonitorFromWindow(m_hwnd, MONITOR_DEFAULTTONULL) ? m_hwnd : nullptr;
+            GetClientRect(m_hwnd, &cr);
+            const bool onMonitor = MonitorFromWindow(m_hwnd, MONITOR_DEFAULTTONULL) != nullptr;
+            const RECT pill = m_renderer ? m_renderer->PillClientRect() : RECT{};
+            const float hide = m_anim.HideOffset();
             // Always record the window state: distinguishes "nothing presented" from
-            // "presented but not visible" (off-screen, wrong z-order, hidden, no monitor).
-            ND_LOGI(Format(L"after 3 s: frames=%u visible=%ls rect=%ld,%ld,%ld,%ld exStyle=0x%08lX style=0x%08lX "
-                           L"onMonitor=%ls composed=%ls accent=%ls hiddenTarget=%ls lastError=%ls",
-                           m_renderer ? m_renderer->FrameCount() : 0u, IsWindowVisible(m_hwnd) ? L"yes" : L"no",
-                           wr.left, wr.top, wr.right, wr.bottom,
+            // "presented but not visible" (off-screen, wrong z-order, hidden, no monitor, NaN layout).
+            ND_LOGI(Format(L"after 3 s: frames=%u visible=%ls window=%ld,%ld-%ld,%ld client=%ldx%ld "
+                           L"pill=%ld,%ld-%ld,%ld hide=%.3f hiddenTarget=%ls exStyle=0x%08lX style=0x%08lX "
+                           L"onMonitor=%ls composed=%ls blurApplied=%ls accent=%ls",
+                           m_renderer ? m_renderer->FrameCount() : 0u, IsWindowVisible(m_hwnd) ? L"yes" : L"NO",
+                           wr.left, wr.top, wr.right, wr.bottom, cr.right, cr.bottom,
+                           pill.left, pill.top, pill.right, pill.bottom, static_cast<double>(hide),
+                           m_anim.IsHiddenTarget() ? L"yes" : L"no",
                            static_cast<unsigned long>(GetWindowLongPtrW(m_hwnd, GWL_EXSTYLE)),
                            static_cast<unsigned long>(GetWindowLongPtrW(m_hwnd, GWL_STYLE)),
                            onMonitor ? L"yes" : L"NO", m_composed ? L"yes" : L"no",
-                           m_accentAvailable ? L"yes" : L"no", m_anim.IsHiddenTarget() ? L"yes" : L"no",
-                           (m_renderer ? m_renderer->LastError() : std::wstring(L"-")).c_str()));
+                           m_blurApplied ? L"yes" : L"no", m_accentAvailable ? L"yes" : L"no"));
+            if (m_renderer) {
+                ND_LOGI(L"renderer: " + m_renderer->Diagnostics());
+                if (!m_renderer->LastError().empty()) ND_LOGE(L"renderer last error: " + m_renderer->LastError());
+            }
+            const bool pillSane = pill.right > pill.left && pill.bottom > pill.top &&
+                                  pill.left >= 0 && pill.top >= 0 && pill.right <= cr.right + 8 && pill.bottom <= cr.bottom + 8;
+            if (m_renderer && m_renderer->FramePresented() && !pillSane) {
+                ND_LOGE(Format(L"the pill rectangle is not inside the client area (see above) - the layout math produced "
+                               L"garbage, nothing can be visible"));
+            }
             if (!m_renderer || m_renderer->FramePresented()) return 0;
             const std::wstring err = m_renderer->LastError();
             std::wstring msg = L"NativeDock created its window but could not draw anything on it.\n\n";
             msg += L"Renderer: " + (err.empty() ? std::wstring(L"no Direct2D error reported") : err) + L"\n";
+            if (m_renderer) msg += L"State: " + m_renderer->Diagnostics() + L"\n";
             msg += L"Window rect: " + std::to_wstring(wr.left) + L", " + std::to_wstring(wr.top) + L" - " +
                    std::to_wstring(wr.right) + L", " + std::to_wstring(wr.bottom) + L"   (DPI " + std::to_wstring(m_dpi) + L")\n";
             msg += L"DWM composition: " + std::wstring(m_composed ? L"enabled" : L"disabled") + L"\n";
             if (m_anim.IsHiddenTarget()) msg += L"The dock is currently hidden (auto-hide is enabled).\n";
-            msg += L"\nLog file: " + m_config.Directory().wstring() + L"\\nativedock.log";
+            msg += L"\nLog file: " + Logger::Path().wstring();
             ND_LOGE(L"no frame presented after 3 s - " + err);
             MessageBoxW(nullptr, msg.c_str(), L"NativeDock - nothing was drawn", MB_OK | MB_ICONERROR);
             return 0;
@@ -530,14 +580,20 @@ void DockWindow::UpdatePositionAndSize() {
 
     const RECT rc = DisplayManager::CalculateDockRect(mon, placement, s.position, s.alignment, marginPx);
     const HWND insertAfter = s.alwaysOnTop ? HWND_TOPMOST : HWND_NOTOPMOST;
-    SetWindowPos(m_hwnd, insertAfter, rc.left, rc.top, rc.right - rc.left, rc.bottom - rc.top,
-                 SWP_NOACTIVATE | SWP_NOSENDCHANGING);
+    const BOOL moved = SetWindowPos(m_hwnd, insertAfter, rc.left, rc.top, rc.right - rc.left, rc.bottom - rc.top,
+                                    SWP_NOACTIVATE | SWP_NOSENDCHANGING);
     // WM_SIZE normally does this, but make sure the swap chain knows the real client size.
     m_renderer->Resize(static_cast<UINT>(std::max(0L, rc.right - rc.left)), static_cast<UINT>(std::max(0L, rc.bottom - rc.top)));
-    if (!m_hasLastRect) {
-        ND_LOGI(Format(L"dock window %ld,%ld - %ld,%ld on monitor %d (dpi %u), %d entries, position %d",
-                       rc.left, rc.top, rc.right, rc.bottom, s.monitorIndex, dpi,
-                       m_model.Count(), static_cast<int>(s.position)));
+    if (!m_hasLastRect || !EqualRect(&rc, &m_lastRect)) {
+        RECT actual{};
+        GetWindowRect(m_hwnd, &actual);
+        ND_LOGI(Format(L"dock window -> %ld,%ld - %ld,%ld (%dx%d px, actually %ld,%ld - %ld,%ld) "
+                       L"monitor #%d %ls %ldx%ld dpi %u, %d entries, position %d, z=%ls, SetWindowPos=%ls",
+                       rc.left, rc.top, rc.right, rc.bottom, rc.right - rc.left, rc.bottom - rc.top,
+                       actual.left, actual.top, actual.right, actual.bottom, s.monitorIndex, mon.device.c_str(),
+                       mon.monitorArea.right - mon.monitorArea.left, mon.monitorArea.bottom - mon.monitorArea.top, dpi,
+                       m_model.Count(), static_cast<int>(s.position),
+                       s.alwaysOnTop ? L"TOPMOST" : L"NOTOPMOST", moved ? L"ok" : L"FAILED"));
     }
     m_lastRect = rc;
     m_hasLastRect = true;
@@ -564,7 +620,7 @@ void DockWindow::ApplySettings() {
     UpdateProcessTimer();
     UpdatePositionAndSize();
     StartAnimTimer();
-    if (m_config.Settings().autoHide) ScheduleHide();   // hide after the delay even without any mouse movement
+    if (m_config.Settings().autoHide && !m_safeMode) ScheduleHide();   // hide after the delay even without any mouse movement
     UpdateInputTransparency();
 }
 
@@ -735,6 +791,7 @@ void DockWindow::SetInputTransparent(bool transparent) {
 
 void DockWindow::UpdateInputTransparency() {
     if (!m_hwnd || !m_renderer) return;
+    if (m_safeMode) { SetInputTransparent(false); return; }   // --safe: plain opaque, clickable window
     POINT p{};
     if (!GetCursorPos(&p)) return;
     RECT wr{};
@@ -1301,6 +1358,7 @@ void DockWindow::OnOleDrop(POINT screenPt, const std::vector<std::wstring>& file
 // Auto-hide
 // ---------------------------------------------------------------------------
 void DockWindow::SetHidden(bool hidden) {
+    if (hidden && m_safeMode) return;   // --safe: always visible
     m_anim.SetHidden(hidden);
     StartAnimTimer();
     if (hidden) {

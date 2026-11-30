@@ -44,5 +44,7 @@ bool GetStartWithWindows();
 // --- System state ----------------------------------------------------------------
 bool SystemUsesLightTheme();          // HKCU\...\Personalize\AppsUseLightTheme
 bool IsWindows11OrLater();
+std::wstring WindowsVersion();        // "major.minor.build" via ntdll!RtlGetVersion (no manifest lie)
+bool IsRemoteSession();               // GetSystemMetrics(SM_REMOTESESSION): RDP / shadow session
 
 } // namespace NativeDock::Platform

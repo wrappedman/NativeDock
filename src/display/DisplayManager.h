@@ -3,6 +3,7 @@
 #include "common/WinCompat.h"
 #include "../config/ConfigManager.h"
 
+#include <string>
 #include <vector>
 
 namespace NativeDock {
@@ -13,6 +14,7 @@ struct MonitorInfo {
     RECT monitorArea{};    // full screen
     UINT dpi = 96;
     bool primary = false;
+    std::wstring device;   // e.g. "\\.\DISPLAY1" (diagnostics)
 };
 
 // Where the dock *pill* sits inside the dock *window* (which also hosts the tooltip

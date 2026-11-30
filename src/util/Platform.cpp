@@ -318,6 +318,21 @@ bool SystemUsesLightTheme() {
     return false;
 }
 
+std::wstring WindowsVersion() {
+    // RtlGetVersion reports the real build (GetVersionEx would be subject to manifest lying).
+    using RtlGetVersionFn = LONG (WINAPI*)(PRTL_OSVERSIONINFOW);
+    const auto fn = reinterpret_cast<RtlGetVersionFn>(
+        GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "RtlGetVersion"));
+    RTL_OSVERSIONINFOW vi{};
+    vi.dwOSVersionInfoSize = sizeof(vi);
+    if (!fn || fn(&vi) != 0) return L"?";
+    return std::to_wstring(vi.dwMajorVersion) + L"." + std::to_wstring(vi.dwMinorVersion) + L"." + std::to_wstring(vi.dwBuildNumber);
+}
+
+bool IsRemoteSession() {
+    return GetSystemMetrics(SM_REMOTESESSION) != 0;
+}
+
 bool IsWindows11OrLater() {
     HKEY hKey = nullptr;
     if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion", 0, KEY_QUERY_VALUE, &hKey) == ERROR_SUCCESS) {

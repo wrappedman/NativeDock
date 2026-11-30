@@ -25,6 +25,7 @@ public:
 private:
     bool ParseArguments();
     bool Initialize();
+    int  MessageLoop();
     void Shutdown();
     static int Usage();
 
@@ -32,6 +33,7 @@ private:
     std::wstring m_commandLine;
     std::wstring m_configDir;
     bool m_exitRunning = false;
+    bool m_safeMode = false;      // --safe: opaque window, no blur/click-through/auto-hide
     bool m_comInitialized = false;
     HANDLE m_mutex = nullptr;
     std::unique_ptr<ConfigManager> m_config;

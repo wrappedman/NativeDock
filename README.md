@@ -47,8 +47,22 @@ the first time, then builds `build\bin\NativeDock.exe`.
 | Option          | Description                                             |
 |-----------------|---------------------------------------------------------|
 | `--config <dir>`| Use `<dir>` instead of `%LOCALAPPDATA%\NativeDock`      |
+| `--safe`        | Diagnostic mode: opaque window, no blur / click-through / auto-hide |
 | `--exit`        | Ask the running instance to quit                        |
 | `--help`        | Show the usage message                                  |
+
+### Troubleshooting: the dock does not show up
+
+Every launch writes `nativedock.log` **next to `NativeDock.exe`** (fallback: `%LOCALAPPDATA%\NativeDock\`
+when that folder is read-only). The file is appended, so several runs appear one after another, each
+starting with `---- NativeDock started`. Startup is recorded as numbered steps
+(`[step N +Tms] ...`): the last step is where the program got stuck, and the line
+`after 3 s: frames=…` tells whether frames were presented and whether the window is visible,
+on a monitor and where. If no step is logged for 4 s a `watchdog:` line reports the last step reached.
+Send that file when reporting a problem.
+
+* `NativeDock.exe --safe` draws an opaque window without blur, click-through or auto-hide. If the dock
+  appears in this mode but not normally, the per-pixel-alpha compositing path is at fault.
 
 ### Unit tests (any host)
 

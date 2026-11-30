@@ -49,6 +49,8 @@ public:
     bool FramePresented() const { return m_frames > 0; }
     UINT FrameCount() const { return m_frames; }
     const std::wstring& LastError() const { return m_lastError; }
+    // Diagnostics for nativedock.log: device, swap chain, target, brushes, last EndDraw/Present.
+    std::wstring Diagnostics() const;
 
     // Interaction state -----------------------------------------------------------
     void SetHovered(int entry);
@@ -196,6 +198,13 @@ private:
     int m_dropEntry = -1, m_dropInsert = -1;
     bool m_blurEnabled = true;
     POINT m_origin{};   // window's screen origin, refreshed every frame
+    // Diagnostics
+    HRESULT m_lastEndDrawHr = S_OK;
+    HRESULT m_lastPresentHr = S_OK;
+    UINT m_frameLogs = 0;        // first frames are logged, then only failures
+    UINT m_earlyLogs = 0;        // early-return reasons logged a few times
+    UINT m_targetLogs = 0;
+    std::wstring m_adapterName;
 };
 
 } // namespace NativeDock
