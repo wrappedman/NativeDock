@@ -2,70 +2,93 @@
 setlocal enabledelayedexpansion
 
 echo ============================================
-echo   NativeDock - Windows x64 Build Script
+echo   NativeDock - Portable Windows x64 Builder
 echo ============================================
 echo.
 
 set "ROOT_DIR=%~dp0"
 set "BUILD_DIR=%ROOT_DIR%build"
 set "OUT_DIR=%BUILD_DIR%\bin"
+set "TOOLCHAIN_DIR=%LOCALAPPDATA%\NativeDock\toolchain"
+set "W64_DIR=%TOOLCHAIN_DIR%\w64devkit"
+set "GPP=g++"
+set "WINDRES=windres"
 
-where cmake >nul 2>&1
+if not exist "%OUT_DIR%" mkdir "%OUT_DIR%"
+
+REM 1. Check if g++ is already in PATH
+where g++ >nul 2>&1
 if %ERRORLEVEL% EQU 0 (
-    echo [1/2] Configuring with CMake...
-    cmake -S "%ROOT_DIR%" -B "%BUILD_DIR%" -A x64
-    if %ERRORLEVEL% NEQ 0 (
-        echo [ERROR] CMake configuration failed.
-        pause
-        exit /b 1
-    )
-
-    echo [2/2] Building Release x64...
-    cmake --build "%BUILD_DIR%" --config Release
-    if %ERRORLEVEL% NEQ 0 (
-        echo [ERROR] Build failed.
-        pause
-        exit /b 1
-    )
-
-    echo.
-    echo [SUCCESS] Built: "%OUT_DIR%\Release\NativeDock.exe"
-    pause
-    exit /b 0
+    echo [INFO] Found g++ in PATH.
+    goto :BUILD_WITH_GPP
 )
 
-echo [INFO] CMake not found. Trying MSVC cl.exe directly...
-where cl >nul 2>&1
-if %ERRORLEVEL% NEQ 0 (
-    set "VSWHERE=%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe"
-    if exist "!VSWHERE!" (
-        for /f "usebackq tokens=*" %%i in (`"!VSWHERE!" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do (
-            set "VS_PATH=%%i"
-        )
-        if defined VS_PATH (
-            call "!VS_PATH!\VC\Auxiliary\Build\vcvars64.bat"
-        )
-    )
+REM 2. Check if portable w64devkit was already downloaded
+if exist "%W64_DIR%\bin\g++.exe" (
+    echo [INFO] Found portable w64devkit in "%W64_DIR%".
+    set "PATH=%W64_DIR%\bin;%PATH%"
+    goto :BUILD_WITH_GPP
 )
 
-where cl >nul 2>&1
+REM 3. Download lightweight portable w64devkit (no Visual Studio needed)
+echo [INFO] No C++ compiler found.
+echo [INFO] Downloading lightweight portable MinGW-w64 (w64devkit)...
+echo [INFO] Target folder: "%TOOLCHAIN_DIR%"
+echo.
+
+if not exist "%TOOLCHAIN_DIR%" mkdir "%TOOLCHAIN_DIR%"
+set "ZIP_PATH=%TOOLCHAIN_DIR%\w64devkit.zip"
+set "DOWNLOAD_URL=https://github.com/skeeto/w64devkit/releases/download/v1.23.0/w64devkit-x64-1.23.0.zip"
+
+powershell -NoProfile -ExecutionPolicy Bypass -Command ^
+    "[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12; " ^
+    "Invoke-WebRequest -Uri '%DOWNLOAD_URL%' -OutFile '%ZIP_PATH%' -UseBasicParsing"
+
 if %ERRORLEVEL% NEQ 0 (
-    echo [ERROR] Neither CMake nor MSVC cl.exe was found.
-    echo Please install Visual Studio 2022 with "Desktop development with C++" or CMake.
+    echo [ERROR] Failed to download w64devkit. Please check your internet connection.
     pause
     exit /b 1
 )
 
-if not exist "%OUT_DIR%" mkdir "%OUT_DIR%"
+echo [INFO] Extracting w64devkit...
+powershell -NoProfile -ExecutionPolicy Bypass -Command ^
+    "Expand-Archive -Path '%ZIP_PATH%' -DestinationPath '%TOOLCHAIN_DIR%' -Force"
 
-echo [1/1] Compiling NativeDock.exe with MSVC...
-cl /nologo /std:c++17 /O2 /W4 /EHsc /DUNICODE /D_UNICODE /DWIN32_LEAN_AND_MEAN /DNOMINMAX ^
-    /Fo"%BUILD_DIR%\\" /Fe"%OUT_DIR%\NativeDock.exe" ^
+if %ERRORLEVEL% NEQ 0 (
+    echo [ERROR] Failed to extract w64devkit.
+    pause
+    exit /b 1
+)
+
+del /f /q "%ZIP_PATH%" >nul 2>&1
+
+if not exist "%W64_DIR%\bin\g++.exe" (
+    echo [ERROR] g++.exe not found after extraction.
+    pause
+    exit /b 1
+)
+
+set "PATH=%W64_DIR%\bin;%PATH%"
+
+:BUILD_WITH_GPP
+echo [1/2] Compiling resources (app.manifest)...
+%WINDRES% "%ROOT_DIR%resources\app.rc" -O coff -o "%BUILD_DIR%\app.res"
+if %ERRORLEVEL% NEQ 0 (
+    echo [ERROR] Resource compilation failed.
+    pause
+    exit /b 1
+)
+
+echo [2/2] Compiling NativeDock.exe (C++17, x64)...
+%GPP% -std=c++17 -O2 -Wall -Wextra -mwindows ^
+    -DUNICODE -D_UNICODE -DWIN32_LEAN_AND_MEAN -DNOMINMAX ^
     "%ROOT_DIR%src\main.cpp" ^
     "%ROOT_DIR%src\app\ApplicationCore.cpp" ^
     "%ROOT_DIR%src\window\DockWindow.cpp" ^
     "%ROOT_DIR%src\renderer\DockRenderer.cpp" ^
-    /link /SUBSYSTEM:WINDOWS d2d1.lib dwrite.lib dwmapi.lib user32.lib ole32.lib
+    "%BUILD_DIR%\app.res" ^
+    -o "%OUT_DIR%\NativeDock.exe" ^
+    -ld2d1 -ldwrite -ldwmapi -luser32 -lole32 -luuid
 
 if %ERRORLEVEL% NEQ 0 (
     echo [ERROR] Compilation failed.
@@ -75,5 +98,6 @@ if %ERRORLEVEL% NEQ 0 (
 
 echo.
 echo [SUCCESS] Built: "%OUT_DIR%\NativeDock.exe"
+echo.
 pause
 exit /b 0
