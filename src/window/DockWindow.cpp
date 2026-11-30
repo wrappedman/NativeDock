@@ -807,6 +807,9 @@ void DockWindow::Tick() {
     float dt = static_cast<float>(now - m_lastTick) / 1000.0f;
     m_lastTick = now;
     dt = std::clamp(dt, 0.001f, 0.05f);
+    // A model/size change sets new layout targets. Install them before testing whether
+    // animation is idle; otherwise the timer can stop while the icons are still misplaced.
+    m_renderer->PrepareAnimation();
     const bool active = m_anim.Step(dt);
     m_renderer->Render();
     UpdateDwmBlur();

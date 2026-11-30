@@ -1,5 +1,6 @@
 #include "common/WinCompat.h"
 #include "display/DisplayManager.h"
+#include "display/PlacementMath.h"
 #include "util/Logger.h"
 
 #include <shellscalingapi.h>
@@ -91,18 +92,9 @@ RECT DisplayManager::CalculateDockRect(const MonitorInfo& mon, const DockPlaceme
     const int workW = w.right - w.left;
     const int workH = w.bottom - w.top;
 
-    // Positions the window along the dock's axis so that the pill honours the alignment.
-    // startOff/endOff are the distances from the window edges to the pill along that axis.
     auto placeAlong = [&](int workStart, int workLen, int startOff, int endOff, int windowLen) -> int {
-        switch (alignment) {
-        case DockAlignment::Left:
-            return workStart + marginPx - startOff;
-        case DockAlignment::Right:
-            return workStart + workLen - marginPx + endOff - windowLen;
-        case DockAlignment::Center:
-        default:
-            return workStart + (workLen - windowLen) / 2;
-        }
+        return PlaceDockAlong(workStart, workLen, startOff, endOff, windowLen, marginPx,
+                              static_cast<int>(alignment));
     };
 
     int x = w.left;

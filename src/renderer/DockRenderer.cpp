@@ -250,7 +250,7 @@ bool DockRenderer::PresentLayered() {
                     static_cast<const unsigned char*>(mapped.pData) + static_cast<size_t>(y) * mapped.RowPitch, rowBytes);
     }
     m_d3dCtx->Unmap(m_layerStaging.Get(), 0);
-    DrawClockGdi();                        // DirectWrite glyphs cannot be trusted on this path
+    for (const RECT& rect : m_clockRectsPx) DrawClockGdi(rect); // DirectWrite glyphs cannot be trusted on this path
     DrawTooltipGdi();
 
     SIZE size{ static_cast<LONG>(m_width), static_cast<LONG>(m_height) };
@@ -1218,7 +1218,7 @@ void DockRenderer::Render() {
     int tooltipEntry = -1;
     float tooltipCenter = 0, tooltipBottom = 0;
     m_tipText.clear();                     // only set again when a tooltip is drawn this frame
-    m_clockRectPx = RECT{};                // ... and the clock box only when a clock is on the dock
+    m_clockRectsPx.clear();               // record the boxes drawn in this frame
 
     for (int i = 0; i < n; ++i) {
         if (i == m_dragEntry) continue;
@@ -1509,7 +1509,7 @@ void DockRenderer::DrawTooltip(ID2D1DeviceContext* dc, int entry, float alongCen
         SYSTEMTIME st{};
         GetLocalTime(&st);
         wchar_t buf[128] = { 0 };
-        if (GetDateFormatW(LOCALE_USER_DEFAULT, 0, &st, nullptr, buf, 128) > 0) text = buf;
+        if (GetDateFormatW(LOCALE_USER_DEFAULT, DATE_LONGDATE, &st, nullptr, buf, 128) > 0) text = buf;
     }
     if (text.empty()) return;
 
@@ -1624,27 +1624,32 @@ bool DockRenderer::IsClockEntry(int i) const {
 void DockRenderer::UpdateClockStrings() {
     SYSTEMTIME st{};
     GetLocalTime(&st);
-    const int stamp = static_cast<int>(st.wDay) * 10000 + static_cast<int>(st.wHour) * 60 + st.wMinute;
+    const long long stamp = (((static_cast<long long>(st.wYear) * 13 + st.wMonth) * 32 + st.wDay) * 24 + st.wHour) * 60 + st.wMinute;
     if (stamp == m_clockStamp) return;
     m_clockStamp = stamp;
     wchar_t t[64] = { 0 }, d[64] = { 0 };
     GetTimeFormatW(LOCALE_USER_DEFAULT, TIME_NOSECONDS, &st, nullptr, t, 64);
-    GetDateFormatW(LOCALE_USER_DEFAULT, DATE_SHORTDATE, &st, nullptr, d, 64);
+    // A full numeric year does not fit on a one-icon tile. Use the locale's day/month
+    // ordering and abbreviated month; hovering the tile still shows the full date.
+    wchar_t dateOrder[4] = {};
+    GetLocaleInfoW(LOCALE_USER_DEFAULT, LOCALE_IDATE, dateOrder, 4);
+    const wchar_t* shortDate = dateOrder[0] == L'0' ? L"MMM d" : L"d MMM";
+    GetDateFormatW(LOCALE_USER_DEFAULT, 0, &st, shortDate, d, 64);
     m_clockTime = t;
     m_clockDate = d;
 }
 
-void DockRenderer::EnsureClockFormats() {
-    const float iconSize = m_m.iconSize;
+void DockRenderer::EnsureClockFormats(float tileSize) {
+    const float iconSize = tileSize;
     if (m_clockTimeFormat && m_clockDateFormat && std::fabs(m_clockFormatSize - iconSize) < 0.01f) return;
     m_clockFormatSize = iconSize;
     m_clockTimeFormat.Reset();
     m_clockDateFormat.Reset();
     m_dwrite->CreateTextFormat(L"Segoe UI", nullptr, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_FONT_STYLE_NORMAL,
-                               DWRITE_FONT_STRETCH_NORMAL, std::max(6.0f, iconSize * 0.30f), L"en-US",
+                               DWRITE_FONT_STRETCH_NORMAL, std::max(5.0f, iconSize * 0.26f), L"en-US",
                                m_clockTimeFormat.GetAddressOf());
     m_dwrite->CreateTextFormat(L"Segoe UI", nullptr, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL,
-                               DWRITE_FONT_STRETCH_NORMAL, std::max(5.0f, iconSize * 0.175f), L"en-US",
+                               DWRITE_FONT_STRETCH_NORMAL, std::max(5.0f, iconSize * 0.17f), L"en-US",
                                m_clockDateFormat.GetAddressOf());
     for (IDWriteTextFormat* f : { m_clockTimeFormat.Get(), m_clockDateFormat.Get() }) {
         if (!f) continue;
@@ -1664,43 +1669,55 @@ void DockRenderer::DrawClock(ID2D1DeviceContext* dc, const D2D1_RECT_F& iconRect
     if (m_presentation == Presentation::Layered) {
         // Only the geometry is needed here: box and text are painted with GDI into the DIB by
         // PresentLayered -> DrawClockGdi (DirectWrite glyphs do not show up on this path).
-        m_clockRectPx.left   = Px(box.left, m_dpi);
-        m_clockRectPx.top    = Px(box.top, m_dpi);
-        m_clockRectPx.right  = Px(box.right, m_dpi);
-        m_clockRectPx.bottom = Px(box.bottom, m_dpi);
+        RECT rect{ Px(box.left, m_dpi), Px(box.top, m_dpi), Px(box.right, m_dpi), Px(box.bottom, m_dpi) };
+        const float hide = m_anim.HideOffset();
+        if (hide > 0.0005f) {
+            const int offset = Px(hide * (m_m.vertical ? m_width : m_height), m_dpi);
+            OffsetRect(&rect, m_m.vertical ? (m_m.right ? offset : -offset) : 0,
+                       m_m.vertical ? 0 : offset);
+        }
+        m_clockRectsPx.push_back(rect);
         return;
     }
 
-    EnsureClockFormats();
+    EnsureClockFormats(h);
     if (m_brClockBox)    dc->FillRoundedRectangle(D2D1::RoundedRect(box, radius, radius), m_brClockBox.Get());
     if (m_brClockBorder) dc->DrawRoundedRectangle(D2D1::RoundedRect(box, radius, radius), m_brClockBorder.Get(), 1.0f);
 
-    const float top = box.top + h * 0.05f;
-    const float mid = box.top + h * 0.54f;
-    const float bottom = box.bottom - h * 0.05f;
-    ComPtr<IDWriteTextLayout> tl, dl;
-    if (m_clockTimeFormat && SUCCEEDED(m_dwrite->CreateTextLayout(m_clockTime.c_str(), static_cast<UINT32>(m_clockTime.size()),
-                                                                 m_clockTimeFormat.Get(), w, mid - top, tl.GetAddressOf()))) {
-        dc->DrawTextLayout(D2D1::Point2F(box.left, top), tl.Get(), m_brTipText.Get(), D2D1_DRAW_TEXT_OPTIONS_NONE);
-    }
-    if (m_clockDateFormat && SUCCEEDED(m_dwrite->CreateTextLayout(m_clockDate.c_str(), static_cast<UINT32>(m_clockDate.size()),
-                                                                 m_clockDateFormat.Get(), w, bottom - mid, dl.GetAddressOf()))) {
-        dc->DrawTextLayout(D2D1::Point2F(box.left, mid), dl.Get(), m_brTipText.Get(), D2D1_DRAW_TEXT_OPTIONS_NONE);
-    }
+    // Fit each line to the tile; locale-dependent time strings may include AM/PM.
+    const float pad = w * 0.07f;
+    const float available = std::max(1.0f, w - 2 * pad);
+    auto drawLine = [&](const std::wstring& text, IDWriteTextFormat* format, float y, float height) {
+        if (!format || !m_brTipText) return;
+        ComPtr<IDWriteTextLayout> layout;
+        // Measure unconstrained, then shrink the font instead of clipping or adding ellipses.
+        if (FAILED(m_dwrite->CreateTextLayout(text.c_str(), static_cast<UINT32>(text.size()),
+                                             format, 2048.0f, height, layout.GetAddressOf()))) return;
+        DWRITE_TEXT_METRICS metrics{};
+        if (SUCCEEDED(layout->GetMetrics(&metrics)) && metrics.widthIncludingTrailingWhitespace > available) {
+            const float size = format->GetFontSize() * available / metrics.widthIncludingTrailingWhitespace;
+            DWRITE_TEXT_RANGE range{0, static_cast<UINT32>(text.size())};
+            layout->SetFontSize(std::max(4.0f, size), range);
+        }
+        layout->SetMaxWidth(available);
+        dc->DrawTextLayout(D2D1::Point2F(box.left + pad, y), layout.Get(), m_brTipText.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
+    };
+    const float mid = box.top + h * 0.53f;
+    drawLine(m_clockTime, m_clockTimeFormat.Get(), box.top + h * 0.10f, h * 0.43f);
+    drawLine(m_clockDate, m_clockDateFormat.Get(), mid, h * 0.31f);
 }
 
 // Layered path: the box is composited per pixel (so it stays translucent like the Direct2D
 // version) and the two labels are painted with GDI on top. GDI writes alpha = 0 into a 32-bit
 // DIB, therefore every pixel it touched is made opaque afterwards - which is exactly what the
 // glyph pixels should be.
-void DockRenderer::DrawClockGdi() {
+void DockRenderer::DrawClockGdi(const RECT& r) {
     if (m_clockTime.empty() || !m_memDc || !m_dibBits) return;
-    const RECT r = m_clockRectPx;
     const int w = r.right - r.left, h = r.bottom - r.top;
     if (w < 10 || h < 10) return;
 
-    const int timePx = std::max(8, static_cast<int>(h * 0.30f));
-    const int datePx = std::max(6, static_cast<int>(h * 0.175f));
+    const int timePx = std::max(8, static_cast<int>(h * 0.26f));
+    const int datePx = std::max(6, static_cast<int>(h * 0.17f));
     if (!m_clockTimeFont || m_clockTimePx != timePx || m_clockDatePx != datePx) {
         if (m_clockTimeFont) { DeleteObject(m_clockTimeFont); m_clockTimeFont = nullptr; }
         if (m_clockDateFont) { DeleteObject(m_clockDateFont); m_clockDateFont = nullptr; }
@@ -1732,14 +1749,20 @@ void DockRenderer::DrawClockGdi() {
         unsigned char* snap = before.data() + static_cast<size_t>(y - y0) * static_cast<size_t>(x1 - x0) * 4u;
         for (LONG x = x0; x < x1; ++x) {
             unsigned char* px = row + static_cast<size_t>(x) * 4u;
+            if (rgn && !PtInRegion(rgn, static_cast<int>(x), static_cast<int>(y))) {
+                snap[0] = px[0]; snap[1] = px[1]; snap[2] = px[2]; snap[3] = px[3];
+                snap += 4;
+                continue;
+            }
+            const float dstA = px[3] / 255.0f;
+            px[0] = static_cast<unsigned char>(pb * a * 255.0f + px[0] * (1.0f - a));
+            px[1] = static_cast<unsigned char>(pg * a * 255.0f + px[1] * (1.0f - a));
+            px[2] = static_cast<unsigned char>(pr * a * 255.0f + px[2] * (1.0f - a));
+            px[3] = static_cast<unsigned char>((a + dstA * (1.0f - a)) * 255.0f);
+            // Snapshot the composited panel, not the original frame: only text pixels
+            // should become opaque after GDI has drawn the labels.
             snap[0] = px[0]; snap[1] = px[1]; snap[2] = px[2]; snap[3] = px[3];
             snap += 4;
-            if (rgn && !PtInRegion(rgn, static_cast<int>(x), static_cast<int>(y))) continue;
-            const float dstA = px[3] / 255.0f;
-            px[0] = static_cast<unsigned char>(pb * a + (px[0] / 255.0f) * (1.0f - a) * 255.0f);
-            px[1] = static_cast<unsigned char>(pg * a + (px[1] / 255.0f) * (1.0f - a) * 255.0f);
-            px[2] = static_cast<unsigned char>(pr * a + (px[2] / 255.0f) * (1.0f - a) * 255.0f);
-            px[3] = static_cast<unsigned char>((a + dstA * (1.0f - a)) * 255.0f);
         }
     }
 
@@ -1750,13 +1773,30 @@ void DockRenderer::DrawClockGdi() {
     SetTextColor(m_memDc, m_dark ? RGB(246, 246, 249) : RGB(28, 28, 32));
     HFONT tf = m_clockTimeFont ? m_clockTimeFont : static_cast<HFONT>(GetStockObject(DEFAULT_GUI_FONT));
     HFONT df = m_clockDateFont ? m_clockDateFont : static_cast<HFONT>(GetStockObject(DEFAULT_GUI_FONT));
-    const int mid = r.top + (h * 54) / 100;
-    RECT tr{ r.left, r.top + (h * 5) / 100, r.right, mid };
-    RECT dr{ r.left, mid, r.right, r.bottom - (h * 5) / 100 };
+    const int pad = std::max(1, w * 7 / 100);
+    const int mid = r.top + (h * 53) / 100;
+    RECT tr{ r.left + pad, r.top + (h * 10) / 100, r.right - pad, mid };
+    RECT dr{ r.left + pad, mid, r.right - pad, r.top + (h * 84) / 100 };
     const HGDIOBJ oldFont = SelectObject(m_memDc, tf);
-    DrawTextW(m_memDc, m_clockTime.c_str(), -1, &tr, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
-    SelectObject(m_memDc, df);
-    DrawTextW(m_memDc, m_clockDate.c_str(), -1, &dr, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
+    auto drawFitted = [&](const std::wstring& text, HFONT font, RECT bounds, int weight) {
+        SelectObject(m_memDc, font);
+        SIZE extent{};
+        GetTextExtentPoint32W(m_memDc, text.c_str(), static_cast<int>(text.size()), &extent);
+        HFONT smaller = nullptr;
+        if (extent.cx > bounds.right - bounds.left && extent.cx > 0) {
+            LOGFONTW lf{};
+            if (GetObjectW(font, sizeof(lf), &lf)) {
+                lf.lfHeight = -std::max(4, MulDiv(std::abs(lf.lfHeight), bounds.right - bounds.left, extent.cx));
+                lf.lfWeight = weight;
+                smaller = CreateFontIndirectW(&lf);
+                if (smaller) SelectObject(m_memDc, smaller);
+            }
+        }
+        DrawTextW(m_memDc, text.c_str(), -1, &bounds, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+        if (smaller) { SelectObject(m_memDc, font); DeleteObject(smaller); }
+    };
+    drawFitted(m_clockTime, tf, tr, FW_SEMIBOLD);
+    drawFitted(m_clockDate, df, dr, FW_NORMAL);
     SelectObject(m_memDc, oldFont);
     RestoreDC(m_memDc, saved);
 

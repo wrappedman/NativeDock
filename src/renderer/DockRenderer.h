@@ -41,6 +41,7 @@ public:
     bool Initialize(HWND hwnd);
     void Resize(UINT widthPx, UINT heightPx);
     void Render();
+    void PrepareAnimation() { UpdateLayout(); } // set current targets before AnimationEngine::Step
     void NotifyDpiChanged();
     UINT Dpi() const { return m_dpi; }
     bool IsVertical() const { return m_m.vertical; }
@@ -214,12 +215,12 @@ private:
     // "special:clock": a live clock & date box drawn by the dock instead of an icon
     bool  IsClockEntry(int i) const;
     void  DrawClock(ID2D1DeviceContext* dc, const D2D1_RECT_F& iconRect);
-    void  DrawClockGdi();                      // layered path: painted into the DIB with GDI
-    void  EnsureClockFormats();
+    void  DrawClockGdi(const RECT& rect);      // layered path: painted into the DIB with GDI
+    void  EnsureClockFormats(float tileSize);
     void  UpdateClockStrings();
-    RECT m_clockRectPx{};
+    std::vector<RECT> m_clockRectsPx;
     std::wstring m_clockTime, m_clockDate;
-    int  m_clockStamp = -1;                    // hour*60+minute+day*10000: reformat only when it changes
+    long long m_clockStamp = -1;              // local year, month, day, hour and minute
     float m_clockFormatSize = -1.0f;
     ComPtr<IDWriteTextFormat> m_clockTimeFormat, m_clockDateFormat;
     ComPtr<ID2D1SolidColorBrush> m_brClockBox, m_brClockBorder;

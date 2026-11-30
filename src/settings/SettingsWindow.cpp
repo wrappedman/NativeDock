@@ -266,7 +266,8 @@ namespace {
         // BM_SETSTYLE is the documented way to change a button's type; the WS_* bits of the
         // window style (tab stop, visibility) are not part of it and stay untouched.
         const LONG_PTR bs = GetWindowLongPtrW(control, GWL_STYLE) & 0xFFFFL;
-        SendMessageW(control, BM_SETSTYLE, static_cast<WPARAM>((bs & ~0x0FL) | BS_OWNERDRAW), TRUE);
+        if ((bs & 0x0F) != BS_OWNERDRAW)
+            SendMessageW(control, BM_SETSTYLE, static_cast<WPARAM>((bs & ~0x0FL) | BS_OWNERDRAW), TRUE);
         if (checkbox) CheckControls().push_back(control);
         SetWindowSubclass(control, HoverProc, 2, 0);
     }
@@ -778,6 +779,12 @@ void SettingsWindow::CreateFont() {
 
 HWND SettingsWindow::Create(const wchar_t* cls, const wchar_t* text, DWORD style, DWORD exStyle,
                             int x, int y, int w, int h, int id, Tab tab) {
+    const bool isButton = wcscmp(cls, L"BUTTON") == 0;
+    const DWORD type = style & 0x0F;
+    const bool checkbox = isButton && type == BS_AUTOCHECKBOX;
+    const bool ownerDraw = isButton && (checkbox || type == BS_PUSHBUTTON || type == BS_DEFPUSHBUTTON);
+    // Create as owner-draw from the outset, rather than changing a live button's type.
+    if (ownerDraw) style = (style & ~0x0Fu) | BS_OWNERDRAW;
     HWND hwnd = CreateWindowExW(exStyle, cls, text, WS_CHILD | WS_VISIBLE | style,
                                 S(x), S(y), S(w), S(h), m_hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)),
                                 m_hInstance, nullptr);
@@ -787,9 +794,7 @@ HWND SettingsWindow::Create(const wchar_t* cls, const wchar_t* text, DWORD style
         if (wcscmp(cls, L"BUTTON") == 0) {
             // Buttons and checkboxes are drawn by us (WM_DRAWITEM): the dark visual-style
             // parts of Explorer are undocumented and are not present on every build.
-            const LONG_PTR type = GetWindowLongPtrW(hwnd, GWL_STYLE) & 0x0FL;
-            const bool checkbox = (type == BS_AUTOCHECKBOX);
-            if (checkbox || type == BS_PUSHBUTTON || type == BS_DEFPUSHBUTTON) MakeOwnerDrawn(hwnd, checkbox);
+            if (ownerDraw) MakeOwnerDrawn(hwnd, checkbox);
         } else if (wcscmp(cls, L"COMBOBOX") == 0) {
             DarkMode_Apply(hwnd);          // list part: dark where the OS has it
             SetWindowSubclass(hwnd, ComboProc, 3, 0);   // field + drop-down button: painted by us
@@ -1086,7 +1091,7 @@ int SettingsWindow::Selected_itemIndex() const {
 
 void SettingsWindow::UpdateItemsButtons() {
     const int sel = Selected_itemIndex();
-    const bool has = sel >= 0;
+    const bool has = sel >= 0 && static_cast<size_t>(sel) < m_items.size();
     EnableWindow(m_btnEdit, has);
     EnableWindow(m_btnChangeIcon, has && !m_items[static_cast<size_t>(sel)].isSeparator);
     EnableWindow(m_btnRemove, has);
@@ -1181,9 +1186,11 @@ void SettingsWindow::ReadUiIntoConfig() {
     if (startup != Platform::GetStartWithWindows()) Platform::SetStartWithWindows(startup);
     s.hideTaskbar = IsChecked(m_chkHideTaskbar);
     s.alwaysOnTop = IsChecked(m_chkTopmost);
-    s.monitorIndex = std::max(0, ComboSel(m_cmbMonitor));
-    s.position = static_cast<DockPosition>(std::clamp(ComboSel(m_cmbPosition), 0, 2));
-    s.alignment = static_cast<DockAlignment>(std::clamp(ComboSel(m_cmbAlignment), 0, 2));
+    const int monitor = ComboSel(m_cmbMonitor), position = ComboSel(m_cmbPosition);
+    const int alignment = ComboSel(m_cmbAlignment);
+    if (monitor >= 0) s.monitorIndex = monitor;
+    if (position >= 0 && position <= 2) s.position = static_cast<DockPosition>(position);
+    if (alignment >= 0 && alignment <= 2) s.alignment = static_cast<DockAlignment>(alignment);
     s.edgeMargin = TrackPos(m_trMargin);
     s.autoHide = IsChecked(m_chkAutoHide);
     s.hideDelayMs = std::clamp(TrackPos(m_trHideDelay) * 50, 100, 2000);
@@ -1267,6 +1274,11 @@ void SettingsWindow::RevertToSnapshot() {
 void SettingsWindow::OnItemsCommand(int id) {
     const int sel = Selected_itemIndex();
     const std::wstring before = ItemsSignature(m_items);
+    const auto select = [&](int index) {
+        ListView_SetItemState(m_listItems, -1, 0, LVIS_SELECTED | LVIS_FOCUSED);
+        ListView_SetItemState(m_listItems, index, LVIS_SELECTED | LVIS_FOCUSED, LVIS_SELECTED | LVIS_FOCUSED);
+        ListView_EnsureVisible(m_listItems, index, FALSE);
+    };
     switch (id) {
     case IDC_BTN_ADDAPP:   AddApplicationDialog(); break;
     case IDC_BTN_ADDSYS:   AddWindowsAppMenu(); break;
@@ -1277,10 +1289,18 @@ void SettingsWindow::OnItemsCommand(int id) {
         if (sel >= 0) { m_items.erase(m_items.begin() + sel); RefreshItemsList(); }
         break;
     case IDC_BTN_UP:
-        if (sel > 0) { std::swap(m_items[static_cast<size_t>(sel)], m_items[static_cast<size_t>(sel - 1)]); RefreshItemsList(); ListView_SetItemState(m_listItems, sel - 1, LVIS_SELECTED, LVIS_SELECTED); }
+        if (sel > 0 && sel < static_cast<int>(m_items.size())) {
+            std::swap(m_items[static_cast<size_t>(sel)], m_items[static_cast<size_t>(sel - 1)]);
+            RefreshItemsList();
+            select(sel - 1);
+        }
         break;
     case IDC_BTN_DOWN:
-        if (sel >= 0 && sel + 1 < static_cast<int>(m_items.size())) { std::swap(m_items[static_cast<size_t>(sel)], m_items[static_cast<size_t>(sel + 1)]); RefreshItemsList(); ListView_SetItemState(m_listItems, sel + 1, LVIS_SELECTED, LVIS_SELECTED); }
+        if (sel >= 0 && sel + 1 < static_cast<int>(m_items.size())) {
+            std::swap(m_items[static_cast<size_t>(sel)], m_items[static_cast<size_t>(sel + 1)]);
+            RefreshItemsList();
+            select(sel + 1);
+        }
         break;
     default: break;
     }
@@ -1493,7 +1513,11 @@ LRESULT SettingsWindow::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
     }
     case WM_NOTIFY: {
         auto* nmhdr = reinterpret_cast<NMHDR*>(lParam);
-        if (nmhdr->code == NM_CUSTOMDRAW && nmhdr->idFrom != IDC_TAB) {   // the sliders
+        if (nmhdr->code == NM_CUSTOMDRAW &&
+            (nmhdr->hwndFrom == m_trMargin || nmhdr->hwndFrom == m_trHideDelay ||
+             nmhdr->hwndFrom == m_trIconSize || nmhdr->hwndFrom == m_trSpacing ||
+             nmhdr->hwndFrom == m_trRadius || nmhdr->hwndFrom == m_trOpacity ||
+             nmhdr->hwndFrom == m_trMaxMag || nmhdr->hwndFrom == m_trRange)) {
             auto* cd = reinterpret_cast<NMCUSTOMDRAW*>(lParam);
             if (cd->dwDrawStage == CDDS_PREPAINT) return CDRF_NOTIFYITEMDRAW;
             if (cd->dwDrawStage == CDDS_ITEMPREPAINT) {
@@ -1566,7 +1590,11 @@ LRESULT SettingsWindow::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
             SettingsWindow* w;
             bool on;
             ~LiveGuard() { if (on && w) w->ApplyLive(); }
-        } live{ this, (code == CBN_SELCHANGE) ||
+        } live{ this, (code == CBN_SELCHANGE &&
+                       (reinterpret_cast<HWND>(lParam) == m_cmbMonitor ||
+                        reinterpret_cast<HWND>(lParam) == m_cmbPosition ||
+                        reinterpret_cast<HWND>(lParam) == m_cmbAlignment ||
+                        reinterpret_cast<HWND>(lParam) == m_cmbTheme)) ||
                        (code == BN_CLICKED && IsAutoCheckbox(reinterpret_cast<HWND>(lParam))) };
         // Owner-drawn checkboxes store and toggle their own state.
         const HWND ctrl = reinterpret_cast<HWND>(lParam);
@@ -1621,7 +1649,7 @@ LRESULT SettingsWindow::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
         switch (id) {
         case IDC_BTN_ADDAPP: case IDC_BTN_ADDSYS: case IDC_BTN_ADDSEP: case IDC_BTN_EDIT:
         case IDC_BTN_CHANGEICON: case IDC_BTN_REMOVE: case IDC_BTN_UP: case IDC_BTN_DOWN:
-            OnItemsCommand(id);
+            if (code == BN_CLICKED) OnItemsCommand(id);
             return 0;
         default:
             break;
