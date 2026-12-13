@@ -14,6 +14,10 @@ namespace {
     constexpr float kHideSpeed  = 9.0f;
     constexpr float kBounceDuration = 0.42f;
     constexpr float kBounceHeight = 22.0f;  // DIPs
+    // macOS hops twice: the second hop is lower and slightly quicker than the first, which
+    // reads as the icon dropping back into the dock instead of repeating the same jump.
+    constexpr float kBounceDecay = 0.45f;
+    constexpr float kBounceQuicken = 0.80f;
     constexpr float kEps = 0.0008f;
 }
 
@@ -25,6 +29,7 @@ void AnimationEngine::Reset() {
     for (auto& s : m_states) {
         s.alongInit = false;
         s.bouncesLeft = 0;
+        s.bouncesTotal = 0;
         s.bounceOffset = 0.0f;
         s.targetLift = s.lift = 0.0f;
     }
@@ -62,12 +67,14 @@ void AnimationEngine::TriggerBounce(size_t i, int times) {
     if (i >= m_states.size()) return;
     auto& st = m_states[i];
     st.bouncesLeft = std::max(st.bouncesLeft, times);
+    st.bouncesTotal = st.bouncesLeft;   // remembers how many hops this bounce has
     st.bouncePhase = 0.0f;
 }
 
 void AnimationEngine::StopBounce(size_t i) {
     if (i >= m_states.size()) return;
     m_states[i].bouncesLeft = 0;
+    m_states[i].bouncesTotal = 0;
     m_states[i].bouncePhase = 0.0f;
     m_states[i].bounceOffset = 0.0f;
 }
@@ -96,17 +103,20 @@ bool AnimationEngine::Step(float dt) {
         if (std::fabs(d) > kEps) { st.hover += d * aHover; active = true; } else st.hover = st.targetHover;
 
         if (st.bouncesLeft > 0) {
-            st.bouncePhase += dt / kBounceDuration;
+            const int hop = std::max(0, st.bouncesTotal - st.bouncesLeft);   // 0 = the first, highest hop
+            st.bouncePhase += dt / (kBounceDuration * (hop == 0 ? 1.0f : kBounceQuicken));
             if (st.bouncePhase >= 1.0f) {
                 st.bouncesLeft -= 1;
                 st.bouncePhase = 0.0f;
                 st.bounceOffset = 0.0f;
                 if (st.bouncesLeft <= 0) {
                     st.bouncesLeft = 0;
+                    st.bouncesTotal = 0;
                 }
             } else {
                 const float t = st.bouncePhase;
-                st.bounceOffset = kBounceHeight * 4.0f * t * (1.0f - t);
+                const float height = kBounceHeight * (hop == 0 ? 1.0f : kBounceDecay);
+                st.bounceOffset = height * 4.0f * t * (1.0f - t);
             }
             active = true;
         }

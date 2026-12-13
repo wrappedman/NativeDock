@@ -22,6 +22,7 @@ struct EntryAnim {
     float targetHover = 0.0f;
 
     int bouncesLeft = 0;
+    int bouncesTotal = 0;       // hops requested by the last TriggerBounce (for the decay)
     float bouncePhase = 0.0f;   // 0..1 within the current bounce
     float bounceOffset = 0.0f;  // DIPs
 };

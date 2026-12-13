@@ -122,6 +122,7 @@ private:
         float pillInner = 0;       // background length between its padding margins
         float baseStart = 0;       // along-offset where the unscaled content begins
         float pillCross = 0;       // pill thickness across the axis
+        float tipReserve = 0;      // room beside a left/right dock for the tooltip bubble
         float crossStart = 0;      // pill start across the axis (window-relative)
         float windowCross = 0;     // total window size across the axis
         float alongLen = 0;        // total window size along the axis
@@ -155,7 +156,6 @@ private:
     bool CreateTargetBitmap();
     void EnsureBrushes();
     void EnsureTextFormats();
-    void EnsurePillGeometry(const D2D1_RECT_F& pill, float radius);
     void EnsureShadowBitmap(const D2D1_RECT_F& pill, float radius);
     IDWriteTextLayout* TextLayout(const std::wstring& text, IDWriteTextFormat* format, float maxWidth,
                                   Microsoft::WRL::ComPtr<IDWriteTextLayout>& cache, std::wstring& key);
@@ -175,8 +175,9 @@ private:
     void DrawStartGlyph(ID2D1DeviceContext* dc, const D2D1_RECT_F& rect);
     void DrawDesktopGlyph(ID2D1DeviceContext* dc, const D2D1_RECT_F& rect);
     void DrawLetterTile(ID2D1DeviceContext* dc, const D2D1_RECT_F& rect, const std::wstring& letter);
-    void DrawRunningDot(ID2D1DeviceContext* dc, float alongCenter, float cross);
-    void DrawTooltip(ID2D1DeviceContext* dc, int entry, float alongCenter, float iconTopCross);
+    // `alongCenter` is the icon's centre along the dock axis, `iconCross` its edge across the axis
+    // (its top on a bottom dock, the side facing the desktop on a left/right dock).
+    void DrawTooltip(ID2D1DeviceContext* dc, int entry, float alongCenter, float iconCross);
     void DrawDraggedIcon(ID2D1DeviceContext* dc);
 
     std::wstring EntryName(int entry) const;
@@ -249,7 +250,6 @@ private:
     ULONGLONG m_deviceRetryTick = 0;                        // back-off after a failed device creation
     ComPtr<ID2D1DeviceContext> m_dc;
     ComPtr<ID2D1Bitmap1> m_target;
-    ComPtr<ID2D1PathGeometry> m_pillGeo;
     ComPtr<ID2D1Bitmap1> m_shadowBitmap;
     float m_availableAlongDips = 0.0f; // monitor work-area limit, not the padded window size
     RECT m_livePill{};      // pill rect of the last frame, client pixels
@@ -267,8 +267,6 @@ private:
 
     Metrics m_m;
     std::vector<Layout> m_layout;
-    D2D1_RECT_F m_pillGeoRect{};
-    float m_pillGeoRadius = -1;
     D2D1_RECT_F m_shadowRect{};
     float m_shadowRadius = -1;
 

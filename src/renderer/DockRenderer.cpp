@@ -24,27 +24,12 @@ namespace {
     constexpr float kTooltipPadX = 10.0f;
     constexpr float kTooltipPadY = 4.0f;
     constexpr float kTooltipGap = 6.0f;
+    constexpr float kTooltipCrossReserve = 150.0f;   // bubble width beside a left/right dock
     constexpr float kShadowSigma = 6.0f;
     constexpr float kDragScale = 1.08f;
 
     inline float Dip(float px, UINT dpi) { return px * 96.0f / static_cast<float>(dpi); }
     inline int   Px(float dip, UINT dpi) { return static_cast<int>(std::lround(dip * static_cast<float>(dpi) / 96.0f)); }
-
-    void AddRoundedRect(ID2D1GeometrySink* sink, const D2D1_RECT_F& r, float radius) {
-        radius = std::max(0.0f, std::min(radius, (r.right - r.left) * 0.5f));
-        radius = std::min(radius, (r.bottom - r.top) * 0.5f);
-        const D2D1_SIZE_F rad = D2D1::SizeF(radius, radius);
-        sink->BeginFigure(D2D1::Point2F(r.left + radius, r.top), D2D1_FIGURE_BEGIN_FILLED);
-        sink->AddLine(D2D1::Point2F(r.right - radius, r.top));
-        sink->AddArc(D2D1::ArcSegment(D2D1::Point2F(r.right - radius, r.top + radius), rad, 0.0f, D2D1_SWEEP_DIRECTION_CLOCKWISE, D2D1_ARC_SIZE_SMALL));
-        sink->AddLine(D2D1::Point2F(r.right, r.bottom - radius));
-        sink->AddArc(D2D1::ArcSegment(D2D1::Point2F(r.right - radius, r.bottom - radius), rad, 0.0f, D2D1_SWEEP_DIRECTION_CLOCKWISE, D2D1_ARC_SIZE_SMALL));
-        sink->AddLine(D2D1::Point2F(r.left + radius, r.bottom));
-        sink->AddArc(D2D1::ArcSegment(D2D1::Point2F(r.left + radius, r.bottom - radius), rad, 0.0f, D2D1_SWEEP_DIRECTION_CLOCKWISE, D2D1_ARC_SIZE_SMALL));
-        sink->AddLine(D2D1::Point2F(r.left, r.top + radius));
-        sink->AddArc(D2D1::ArcSegment(D2D1::Point2F(r.left + radius, r.top + radius), rad, 0.0f, D2D1_SWEEP_DIRECTION_CLOCKWISE, D2D1_ARC_SIZE_SMALL));
-        sink->EndFigure(D2D1_FIGURE_END_CLOSED);
-    }
 }
 
 // ---------------------------------------------------------------------------
@@ -84,8 +69,6 @@ void DockRenderer::NotifyDpiChanged() {
     if (m_dc) m_dc->SetDpi(static_cast<float>(m_dpi), static_cast<float>(m_dpi));
     m_icons.ClearCache();      // bitmaps carry the DPI they were created for
     m_shadowDirty = true;
-    m_pillGeo.Reset();
-    m_pillGeoRadius = -1;
 }
 
 bool DockRenderer::Fail(const wchar_t* what, HRESULT hr) {
@@ -522,7 +505,6 @@ void DockRenderer::DiscardDeviceResources() {
     m_brClockBox.Reset(); m_brClockBorder.Reset();
     m_brShadow.Reset(); m_brStart.Reset(); m_brTile.Reset(); m_brTipBg.Reset(); m_brTipText.Reset();
     m_brBorder.Reset(); m_brIconShadow.Reset();
-    m_pillGeo.Reset(); m_pillGeoRadius = -1;
     m_shadowBitmap.Reset(); m_shadowRadius = -1;
     m_tipLayout.Reset(); m_letterLayout.Reset();
     m_icons.ClearCache();
@@ -681,23 +663,6 @@ void DockRenderer::EnsureTextFormats() {
     }
 }
 
-void DockRenderer::EnsurePillGeometry(const D2D1_RECT_F& pill, float radius) {
-    if (m_pillGeo && m_pillGeoRadius == radius &&
-        m_pillGeoRect.left == pill.left && m_pillGeoRect.top == pill.top &&
-        m_pillGeoRect.right == pill.right && m_pillGeoRect.bottom == pill.bottom) {
-        return;
-    }
-    m_pillGeo.Reset();
-    HRESULT hr = m_factory->CreatePathGeometry(m_pillGeo.GetAddressOf());
-    if (FAILED(hr)) return;
-    ComPtr<ID2D1GeometrySink> sink;
-    if (FAILED(m_pillGeo->Open(sink.GetAddressOf()))) { m_pillGeo.Reset(); return; }
-    AddRoundedRect(sink.Get(), pill, radius);
-    if (FAILED(sink->Close())) { m_pillGeo.Reset(); return; }
-    m_pillGeoRect = pill;
-    m_pillGeoRadius = radius;
-}
-
 void DockRenderer::EnsureShadowBitmap(const D2D1_RECT_F& pill, float radius) {
     // Render and cache the shadow for the fixed background, including any manual length.
     const float bw = m_m.pillInner + 2 * m_m.pad, bh = m_m.pillCross;
@@ -805,14 +770,19 @@ void DockRenderer::ComputeMetrics(UINT dpi, float availableAlongDips) {
     m.baseStart = (m.areaLen - content) * 0.5f;
     m.pillCross = 2 * m.pad + m.iconSize;
 
+    // Apple's dock names the icon on every edge. A left/right dock carries the bubble *beside*
+    // the pill, so the window needs that room across the axis (that band stays click-through).
+    m.tipReserve = (m.vertical && s.enableTooltips) ? kTooltipCrossReserve : 0.0f;
+
     if (!m.vertical) {
         m.crossStart = m.maxOverflow + kTooltipFontSize + 2 * kTooltipPadY + kTooltipGap + kShadow;
         m.windowCross = m.crossStart + m.pillCross + m.bottomMargin;
         m.alongLen = 2 * m.sideMargin + m.areaLen;
         m.growSign = -1;
     } else {
-        m.crossStart = m.right ? (m.sideMargin + m.maxOverflow) : m.sideMargin;
-        m.windowCross = m.sideMargin * 2 + m.pillCross + m.maxOverflow;
+        // The reserve sits on the desktop side, so the pill keeps its edge margin.
+        m.crossStart = m.sideMargin + (m.right ? (m.maxOverflow + m.tipReserve) : 0.0f);
+        m.windowCross = m.sideMargin * 2 + m.pillCross + m.maxOverflow + m.tipReserve;
         m.alongLen = 2 * m.sideMargin + m.areaLen;
         m.growSign = m.right ? -1 : 1;
     }
@@ -961,7 +931,6 @@ void DockRenderer::UpdateLayout() {
 D2D1_RECT_F DockRenderer::AlongRect(float alongWin, float len, float crossStart, float crossLen) const {
     if (m_m.vertical) return D2D1::RectF(crossStart, alongWin, crossStart + crossLen, alongWin + len);
     return D2D1::RectF(alongWin, crossStart, alongWin + len, crossStart + crossLen);
-    (void)0;
 }
 
 D2D1_POINT_2F DockRenderer::AlongPoint(float alongWin, float cross) const {
@@ -1078,6 +1047,10 @@ void DockRenderer::SetCursor(float alongDips, bool inside) {
 }
 
 void DockRenderer::SetDrag(int dragEntry, int insertEntry, float cursorAlong, float cursorCross, bool outside) {
+    // A cancelled drag (or a new one) must not leave the old icon lifted.
+    if (m_dragEntry >= 0 && m_dragEntry != dragEntry) {
+        m_anim.SetTargetLift(static_cast<size_t>(m_dragEntry), 0.0f);
+    }
     m_dragEntry = dragEntry;
     m_insertEntry = insertEntry;
     m_dragCursorAlong = cursorAlong;
@@ -1217,7 +1190,7 @@ void DockRenderer::Render() {
     const float dotCross = (m_m.vertical && m_m.right) ? pillStart + m_m.pad * 0.5f : pillEnd - m_m.pad * 0.5f;
 
     int tooltipEntry = -1;
-    float tooltipCenter = 0, tooltipBottom = 0;
+    float tooltipCenter = 0, tooltipCross = 0;
     m_tipText.clear();                     // only set again when a tooltip is drawn this frame
     m_clockRectsPx.clear();               // record the boxes drawn in this frame
 
@@ -1278,22 +1251,23 @@ void DockRenderer::Render() {
 
         if (i == m_hovered && !L.sep) {
             tooltipEntry = i;
-            tooltipCenter = m_m.vertical ? 0 : a + drawn * 0.5f;
-            tooltipBottom = iconRect.top;
+            tooltipCenter = a + drawn * 0.5f;                          // along the dock axis
+            tooltipCross = m_m.vertical ? (m_m.right ? iconRect.left : iconRect.right) : iconRect.top;
         }
     }
 
     if (m_dragEntry >= 0 && m_dragEntry < n) {
         DrawDraggedIcon(dc);
-        if (!m_m.vertical) {
-            tooltipEntry = m_dragEntry;
-            tooltipCenter = kShadow + m_dragCursorAlong;
-            tooltipBottom = m_dragCursorCross - m_m.iconSize * kDragScale * 0.5f - kTooltipGap - 6.0f;
-        }
+        // The bubble follows the dragged icon (macOS shows "Remove" once it is off the dock).
+        const float half = m_m.iconSize * kDragScale * 0.5f;
+        tooltipEntry = m_dragEntry;
+        tooltipCenter = kShadow + m_dragCursorAlong;
+        tooltipCross = m_m.vertical ? (m_m.right ? m_dragCursorCross - half : m_dragCursorCross + half)
+                                    : m_dragCursorCross - half - 6.0f;
     }
 
-    if (tooltipEntry >= 0 && !m_m.vertical) {
-        DrawTooltip(dc, tooltipEntry, tooltipCenter, tooltipBottom);
+    if (tooltipEntry >= 0) {
+        DrawTooltip(dc, tooltipEntry, tooltipCenter, tooltipCross);
     }
 
     dc->SetTransform(D2D1::Matrix3x2F::Identity());
@@ -1349,17 +1323,11 @@ std::wstring DockRenderer::Diagnostics() const {
 }
 
 void DockRenderer::DrawPill(ID2D1DeviceContext* dc, const D2D1_RECT_F& pill, float radius) {
-    EnsurePillGeometry(pill, radius);   // live pill (breathes with the icons)
-
-    // Drop shadow (pre-blurred bitmap stretched over the live pill).
+    // Drop shadow (pre-blurred bitmap stretched over the fixed pill).
     if (m_shadowBitmap) {
         D2D1_RECT_F target = D2D1::RectF(pill.left - kShadow, pill.top - kShadow, pill.right + kShadow, pill.bottom + kShadow);
-        D2D1_RECT_F source = D2D1::RectF(0, 0,
-            static_cast<float>(Dip(m_shadowBitmap->GetPixelSize().width, m_dpi)),
-            static_cast<float>(Dip(m_shadowBitmap->GetPixelSize().height, m_dpi)));
         dc->DrawImage(m_shadowBitmap.Get(), D2D1::Point2F(target.left, target.top),
                       D2D1_INTERPOLATION_MODE_LINEAR, D2D1_COMPOSITE_MODE_SOURCE_OVER);
-        (void)source;
     }
 
     if (m_brFill) dc->FillRoundedRectangle(D2D1::RoundedRect(pill, radius, radius), m_brFill.Get());
@@ -1500,7 +1468,7 @@ void DockRenderer::DrawLetterTile(ID2D1DeviceContext* dc, const D2D1_RECT_F& rec
     }
 }
 
-void DockRenderer::DrawTooltip(ID2D1DeviceContext* dc, int entry, float alongCenter, float bottomCross) {
+void DockRenderer::DrawTooltip(ID2D1DeviceContext* dc, int entry, float alongCenter, float iconCross) {
     const auto& s = m_config.Settings();
     const bool draggingOut = (m_dragEntry >= 0 && m_dragOutside);
     if (!s.enableTooltips && !draggingOut) return;
@@ -1514,26 +1482,35 @@ void DockRenderer::DrawTooltip(ID2D1DeviceContext* dc, int entry, float alongCen
     }
     if (text.empty()) return;
 
+    IDWriteTextLayout* layout = TextLayout(text, m_tipFormat.Get(), 320.0f, m_tipLayout, m_tipKey);
+    if (!layout) return;
+
+    DWRITE_TEXT_METRICS metrics{};
+    layout->GetMetrics(&metrics);
+
+    // The bubble follows the dock axis: above the icon on a bottom dock, beside it on a left/right
+    // dock (macOS names the icon on every edge), and it always stays inside the window.
+    const float w = metrics.width + 2 * kTooltipPadX;
+    const float h = metrics.height + 2 * kTooltipPadY;
+    const float winW = Dip(m_width, m_dpi), winH = Dip(m_height, m_dpi);
+    float left = 0, top = 0;
+    if (m_m.vertical) {
+        top = std::clamp(alongCenter - h * 0.5f, 2.0f, std::max(2.0f, winH - h - 2.0f));
+        left = m_m.right ? (iconCross - kTooltipGap - w) : (iconCross + kTooltipGap);
+        left = std::clamp(left, 2.0f, std::max(2.0f, winW - w - 2.0f));
+    } else {
+        left = std::clamp(alongCenter - w * 0.5f, 2.0f, std::max(2.0f, winW - w - 2.0f));
+        top = std::max(0.0f, iconCross - kTooltipGap - h);
+    }
+
     if (m_presentation == Presentation::Layered) {
         // No swap chain: the frame is read back into a DIB, so the label is painted with GDI
         // there (PresentLayered -> DrawTooltipGdi). Only the geometry is computed here.
-        m_tipText.clear();
-        IDWriteTextLayout* layout = TextLayout(text, m_tipFormat.Get(), 320.0f, m_tipLayout, m_tipKey);
-        if (layout) {
-            DWRITE_TEXT_METRICS mm{};
-            layout->GetMetrics(&mm);
-            const float w = mm.width + 2 * kTooltipPadX;
-            const float h = mm.height + 2 * kTooltipPadY;
-            const float winW = Dip(m_width, m_dpi);
-            float left = alongCenter - w * 0.5f;
-            left = std::clamp(left, 2.0f, std::max(2.0f, winW - w - 2.0f));
-            const float top = std::max(0.0f, bottomCross - kTooltipGap - h);
-            m_tipRectPx.left   = Px(left, m_dpi);
-            m_tipRectPx.top    = Px(top, m_dpi);
-            m_tipRectPx.right  = Px(left + w, m_dpi);
-            m_tipRectPx.bottom = Px(top + h, m_dpi);
-            m_tipText = text;
-        }
+        m_tipRectPx.left   = Px(left, m_dpi);
+        m_tipRectPx.top    = Px(top, m_dpi);
+        m_tipRectPx.right  = Px(left + w, m_dpi);
+        m_tipRectPx.bottom = Px(top + h, m_dpi);
+        m_tipText = text;
         if (m_tipLogs++ < 2) {
             ND_LOGI(Format(L"tooltip (layered/GDI): \"%ls\" box=%ldx%ld px at %ld,%ld", text.c_str(),
                            m_tipRectPx.right - m_tipRectPx.left, m_tipRectPx.bottom - m_tipRectPx.top,
@@ -1542,19 +1519,8 @@ void DockRenderer::DrawTooltip(ID2D1DeviceContext* dc, int entry, float alongCen
         return;
     }
 
-    IDWriteTextLayout* layout = TextLayout(text, m_tipFormat.Get(), 320.0f, m_tipLayout, m_tipKey);
-    if (!layout || !m_brTipBg || !m_brTipText) return;
-
-    DWRITE_TEXT_METRICS m{};
-    layout->GetMetrics(&m);
-    const float w = m.width + 2 * kTooltipPadX;
-    const float h = m.height + 2 * kTooltipPadY;
-    const float winW = Dip(m_width, m_dpi);
-    float left = alongCenter - w * 0.5f;
-    left = std::clamp(left, 2.0f, std::max(2.0f, winW - w - 2.0f));
-    const float top = std::max(0.0f, bottomCross - kTooltipGap - h);
-
-    D2D1_RECT_F box = D2D1::RectF(left, top, left + w, top + h);
+    if (!m_brTipBg || !m_brTipText) return;
+    const D2D1_RECT_F box = D2D1::RectF(left, top, left + w, top + h);
     dc->FillRoundedRectangle(D2D1::RoundedRect(box, h * 0.5f, h * 0.5f), m_brTipBg.Get());
     dc->DrawTextLayout(D2D1::Point2F(left + kTooltipPadX, top + kTooltipPadY), layout, m_brTipText.Get(), D2D1_DRAW_TEXT_OPTIONS_NONE);
     if (m_tipLogs++ < 2) {
@@ -1563,15 +1529,49 @@ void DockRenderer::DrawTooltip(ID2D1DeviceContext* dc, int entry, float alongCen
     }
 }
 
-// GDI tooltip on the layered path. GDI writes alpha = 0 into a 32-bit DIB, so every pixel
-// that was painted has to be made opaque afterwards, or UpdateLayeredWindow would show
-// nothing at all. A rounded clip region keeps the corners transparent.
+// GDI tooltip on the layered path. GDI writes alpha = 0 into a 32-bit DIB, so the bubble is
+// composited into the DIB by hand (premultiplied, like DrawClockGdi) and only the pixels GDI
+// changed afterwards are made opaque. That keeps the bubble as translucent as the Direct2D one
+// instead of turning it into a solid block.
 void DockRenderer::DrawTooltipGdi() {
     if (m_tipText.empty() || !m_memDc || !m_dibBits) return;
     const RECT r = m_tipRectPx;
     const int w = r.right - r.left, h = r.bottom - r.top;
     if (w <= 2 || h <= 2) return;
+    const LONG x0 = std::max<LONG>(0, r.left), x1 = std::min<LONG>(r.right, static_cast<LONG>(m_width));
+    const LONG y0 = std::max<LONG>(0, r.top),  y1 = std::min<LONG>(r.bottom, static_cast<LONG>(m_height));
+    if (x1 - x0 <= 2 || y1 - y0 <= 2) return;
 
+    const int diameter = std::max(4, h);                       // CreateRoundRectRgn takes the diameter
+    HRGN rgn = CreateRoundRectRgn(r.left, r.top, r.right + 1, r.bottom + 1, diameter, diameter);
+
+    // 1. translucent bubble, composited "over" what Direct2D already rendered
+    const float a  = m_dark ? 0.86f : 0.94f;                  // the alpha of m_brTipBg
+    const float pb = m_dark ? 0.14f : 0.99f;                  // DIB channel order: B, G, R
+    const float pg = m_dark ? 0.12f : 0.98f;
+    const float pr = m_dark ? 0.12f : 0.98f;
+    std::vector<unsigned char> before(static_cast<size_t>(x1 - x0) * static_cast<size_t>(y1 - y0) * 4u);
+    for (LONG y = y0; y < y1; ++y) {
+        unsigned char* row = m_dibBits + static_cast<size_t>(y) * m_width * 4u;
+        unsigned char* snap = before.data() + static_cast<size_t>(y - y0) * static_cast<size_t>(x1 - x0) * 4u;
+        for (LONG x = x0; x < x1; ++x) {
+            unsigned char* px = row + static_cast<size_t>(x) * 4u;
+            if (!rgn || !PtInRegion(rgn, static_cast<int>(x), static_cast<int>(y))) {
+                snap[0] = px[0]; snap[1] = px[1]; snap[2] = px[2]; snap[3] = px[3];
+                snap += 4;
+                continue;
+            }
+            const float dstA = px[3] / 255.0f;
+            px[0] = static_cast<unsigned char>(pb * a * 255.0f + px[0] * (1.0f - a));
+            px[1] = static_cast<unsigned char>(pg * a * 255.0f + px[1] * (1.0f - a));
+            px[2] = static_cast<unsigned char>(pr * a * 255.0f + px[2] * (1.0f - a));
+            px[3] = static_cast<unsigned char>((a + dstA * (1.0f - a)) * 255.0f);
+            snap[0] = px[0]; snap[1] = px[1]; snap[2] = px[2]; snap[3] = px[3];
+            snap += 4;
+        }
+    }
+
+    // 2. the label with GDI, clipped to the rounded bubble
     if (!m_tipFont) {
         LOGFONTW lf{};
         lf.lfHeight = -MulDiv(12, static_cast<int>(m_dpi), 96);
@@ -1581,13 +1581,8 @@ void DockRenderer::DrawTooltipGdi() {
         m_tipFont = CreateFontIndirectW(&lf);
         if (!m_tipFont) m_tipFont = static_cast<HFONT>(GetStockObject(DEFAULT_GUI_FONT));
     }
-
-    const int radius = std::max(4, h);                       // CreateRoundRectRgn takes the diameter
-    HRGN rgn = CreateRoundRectRgn(r.left, r.top, r.right + 1, r.bottom + 1, radius, radius);
-    HBRUSH bg = CreateSolidBrush(m_dark ? RGB(30, 30, 34) : RGB(248, 248, 250));
     const int saved = SaveDC(m_memDc);
     if (rgn) SelectClipRgn(m_memDc, rgn);
-    FillRect(m_memDc, &r, bg);
     SetBkMode(m_memDc, TRANSPARENT);
     SetTextColor(m_memDc, m_dark ? RGB(246, 246, 249) : RGB(24, 24, 28));
     SelectObject(m_memDc, m_tipFont);
@@ -1597,17 +1592,17 @@ void DockRenderer::DrawTooltipGdi() {
     DrawTextW(m_memDc, m_tipText.c_str(), -1, &tr,
               DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
     RestoreDC(m_memDc, saved);
+    if (rgn) DeleteObject(rgn);
 
-    for (LONG y = std::max<LONG>(0, r.top); y < std::min<LONG>(r.bottom, static_cast<LONG>(m_height)); ++y) {
+    // 3. everything GDI changed becomes opaque (premultiplied colour, full alpha)
+    for (LONG y = y0; y < y1; ++y) {
         unsigned char* row = m_dibBits + static_cast<size_t>(y) * m_width * 4u;
-        for (LONG x = std::max<LONG>(0, r.left); x < std::min<LONG>(r.right, static_cast<LONG>(m_width)); ++x) {
-            if (!rgn || PtInRegion(rgn, static_cast<int>(x), static_cast<int>(y))) {
-                row[static_cast<size_t>(x) * 4u + 3u] = 255;   // premultiplied alpha of what GDI drew
-            }
+        const unsigned char* snap = before.data() + static_cast<size_t>(y - y0) * static_cast<size_t>(x1 - x0) * 4u;
+        for (LONG x = x0; x < x1; ++x, snap += 4) {
+            unsigned char* px = row + static_cast<size_t>(x) * 4u;
+            if (px[0] != snap[0] || px[1] != snap[1] || px[2] != snap[2]) px[3] = 255;
         }
     }
-    if (bg) DeleteObject(bg);
-    if (rgn) DeleteObject(rgn);
 }
 
 // ---------------------------------------------------------------------------
