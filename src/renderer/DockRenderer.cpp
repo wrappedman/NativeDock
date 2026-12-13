@@ -821,6 +821,11 @@ void DockRenderer::ComputeMetrics(UINT dpi, float availableAlongDips) {
         }
     }
 
+    // The cached shadow bitmap is painted in the dock's own axis frame, so the side the pill
+    // casts its shadow towards changes with the edge (see EnsureShadowBitmap): moving the dock
+    // between the two side edges must rebuild it, and the window size alone does not change.
+    if (m.vertical != m_m.vertical || m.right != m_m.right) m_shadowDirty = true;
+
     m_m = m;
 }
 
