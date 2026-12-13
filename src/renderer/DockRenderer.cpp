@@ -24,9 +24,11 @@ namespace {
     constexpr float kTooltipPadX = 10.0f;
     constexpr float kTooltipPadY = 4.0f;
     constexpr float kTooltipGap = 6.0f;
-    constexpr float kTooltipCrossReserve = 150.0f;   // bubble width beside a left/right dock
+    constexpr float kTooltipCrossReserve = 200.0f;   // bubble width beside a left/right dock
     constexpr float kShadowSigma = 6.0f;
+    constexpr float kShadowOffset = 3.0f;    // the pill's shadow falls away from the screen edge
     constexpr float kDragScale = 1.08f;
+    constexpr float kHoverHysteresis = 1.5f;   // DIPs the pointer must gain before the icon changes
 
     inline float Dip(float px, UINT dpi) { return px * 96.0f / static_cast<float>(dpi); }
     inline int   Px(float dip, UINT dpi) { return static_cast<int>(std::lround(dip * static_cast<float>(dpi) / 96.0f)); }
@@ -635,6 +637,8 @@ void DockRenderer::EnsureTextFormats() {
         m_tipFormat->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
         m_tipFormat->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
         m_tipFormat->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+        // Trimming sign for a name that is wider than the dock can show (see TextLayout).
+        m_dwrite->CreateEllipsisTrimmingSign(m_tipFormat.Get(), m_ellipsis.GetAddressOf());
     } else {
         ND_LOGHR("CreateTextFormat(tooltip)", hr);
     }
@@ -688,10 +692,15 @@ void DockRenderer::EnsureShadowBitmap(const D2D1_RECT_F& pill, float radius) {
     if (FAILED(dc->CreateBitmap(D2D1::SizeU(pxW, pxH), nullptr, 0, props, result.GetAddressOf()))) return;
 
     const D2D1_RECT_F r = D2D1::RectF(kShadow, kShadow, kShadow + bw, kShadow + bh);
+    // macOS casts the pill's shadow away from the screen edge (downwards on a bottom dock,
+    // towards the desktop on a left/right dock), not straight down from its centre.
+    const float dx = m_m.vertical ? (m_m.growSign > 0 ? kShadowOffset : -kShadowOffset) : 0.0f;
+    const float dy = m_m.vertical ? 0.0f : kShadowOffset;
+    const D2D1_RECT_F rs = D2D1::RectF(r.left + dx, r.top + dy, r.right + dx, r.bottom + dy);
     dc->SetTarget(shape.Get());
     dc->BeginDraw();
     dc->Clear(D2D1::ColorF(0, 0, 0, 0));
-    dc->FillRoundedRectangle(D2D1::RoundedRect(r, radius, radius), m_brShadow.Get());
+    dc->FillRoundedRectangle(D2D1::RoundedRect(rs, radius, radius), m_brShadow.Get());
     if (dc->EndDraw() != S_OK) { dc->SetTarget(m_target.Get()); return; }
 
     ComPtr<ID2D1Effect> blur;
@@ -716,13 +725,21 @@ void DockRenderer::EnsureShadowBitmap(const D2D1_RECT_F& pill, float radius) {
 
 IDWriteTextLayout* DockRenderer::TextLayout(const std::wstring& text, IDWriteTextFormat* format, float maxWidth,
                                             ComPtr<IDWriteTextLayout>& cache, std::wstring& key) {
-    if (cache && key == text) return cache.Get();
+    // The cache is keyed by the text *and* its width: the tooltip is measured against the
+    // window, which follows the dock's length.
+    const std::wstring k = text + L"@" + std::to_wstring(static_cast<long long>(std::lround(maxWidth)));
+    if (cache && key == k) return cache.Get();
     cache.Reset();
     if (!format || text.empty()) { key.clear(); return nullptr; }
     HRESULT hr = m_dwrite->CreateTextLayout(text.c_str(), static_cast<UINT32>(text.size()), format, maxWidth, 2000.0f,
                                             cache.GetAddressOf());
     if (FAILED(hr)) { key.clear(); return nullptr; }
-    key = text;
+    // A name that does not fit ends in "…" instead of being cut through a glyph.
+    if (m_ellipsis) {
+        const DWRITE_TRIMMING trimming = { DWRITE_TRIMMING_GRANULARITY_CHARACTER, 0, 0 };
+        cache->SetTrimming(&trimming, m_ellipsis.Get());
+    }
+    key = k;
     return cache.Get();
 }
 
@@ -1008,6 +1025,15 @@ int DockRenderer::HoverEntry(float xPx, float yPx) {
         const float d = std::fabs(along - (a + m_layout[i].len * 0.5f));
         if (d < bestDist) { bestDist = d; best = i; }
     }
+    // Hysteresis: while the icons still ease towards their magnified positions the pointer can
+    // be closest to the neighbour for a frame or two. Keeping the current icon unless the
+    // pointer is clearly nearer to another one stops the name bubble from flickering between
+    // two labels underneath a mouse that is not moving.
+    if (m_model->IsValid(m_hovered) && m_hovered < n && !m_layout[m_hovered].sep) {
+        const float a = m_anim.Along(static_cast<size_t>(m_hovered));
+        const float d = std::fabs(along - (a + m_layout[m_hovered].len * 0.5f));
+        if (d <= bestDist + kHoverHysteresis) return m_hovered;
+    }
     return bestDist <= (m_m.iconSize + m_m.spacing) * 0.75f ? best : -1;
 }
 
@@ -1185,9 +1211,14 @@ void DockRenderer::Render() {
 
     const float pillStart = m_m.crossStart, pillEnd = pillStart + m_m.pillCross;
     const float anchor = (m_m.growSign > 0) ? pillStart + m_m.pad : pillEnd - m_m.pad;
-    // The running dot sits in the middle of the gap between the icon and the pill's edge -
-    // not on the edge itself.
-    const float dotCross = (m_m.vertical && m_m.right) ? pillStart + m_m.pad * 0.5f : pillEnd - m_m.pad * 0.5f;
+    // The running dot sits in the middle of the gap between the icon and the pill's edge that
+    // faces the screen - the bottom of a bottom dock, the outer side of a left/right dock -
+    // exactly as on macOS; the icons grow away from that edge.
+    const float dotCross = (m_m.growSign > 0) ? pillStart + m_m.pad * 0.5f : pillEnd - m_m.pad * 0.5f;
+    // Across the axis the name bubble goes just past the largest icon the magnification can
+    // produce, so it never moves while the pointer travels inside the same icon.
+    const float restIconEdge = (m_m.growSign > 0) ? (pillEnd - m_m.pad + m_m.maxOverflow)
+                                                  : (pillStart + m_m.pad - m_m.maxOverflow);
 
     int tooltipEntry = -1;
     float tooltipCenter = 0, tooltipCross = 0;
@@ -1251,8 +1282,10 @@ void DockRenderer::Render() {
 
         if (i == m_hovered && !L.sep) {
             tooltipEntry = i;
-            tooltipCenter = a + drawn * 0.5f;                          // along the dock axis
-            tooltipCross = m_m.vertical ? (m_m.right ? iconRect.left : iconRect.right) : iconRect.top;
+            // The bubble is anchored to the icon's slot in the *rest* layout, not to the
+            // animated icon: on macOS it stays put while the pointer moves inside one icon.
+            tooltipCenter = kShadow + m_layout[i].baseCenter;            // along the dock axis
+            tooltipCross = restIconEdge;
         }
     }
 
@@ -1482,7 +1515,11 @@ void DockRenderer::DrawTooltip(ID2D1DeviceContext* dc, int entry, float alongCen
     }
     if (text.empty()) return;
 
-    IDWriteTextLayout* layout = TextLayout(text, m_tipFormat.Get(), 320.0f, m_tipLayout, m_tipKey);
+    // macOS sizes the bubble to the whole name and only shortens it when the screen cannot
+    // hold it: measure against the window instead of a fixed width (which cut long names).
+    const float winW = Dip(m_width, m_dpi), winH = Dip(m_height, m_dpi);
+    const float maxText = std::max(48.0f, winW - 4.0f - 2 * kTooltipPadX);
+    IDWriteTextLayout* layout = TextLayout(text, m_tipFormat.Get(), maxText, m_tipLayout, m_tipKey);
     if (!layout) return;
 
     DWRITE_TEXT_METRICS metrics{};
@@ -1492,7 +1529,6 @@ void DockRenderer::DrawTooltip(ID2D1DeviceContext* dc, int entry, float alongCen
     // dock (macOS names the icon on every edge), and it always stays inside the window.
     const float w = metrics.width + 2 * kTooltipPadX;
     const float h = metrics.height + 2 * kTooltipPadY;
-    const float winW = Dip(m_width, m_dpi), winH = Dip(m_height, m_dpi);
     float left = 0, top = 0;
     if (m_m.vertical) {
         top = std::clamp(alongCenter - h * 0.5f, 2.0f, std::max(2.0f, winH - h - 2.0f));

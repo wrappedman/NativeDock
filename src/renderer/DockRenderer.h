@@ -261,6 +261,7 @@ private:
     ComPtr<ID2D1RadialGradientBrush> m_brIconShadow;
     ComPtr<IDWriteTextFormat> m_tipFormat, m_glyphFormat, m_letterFormat;
     ComPtr<IDWriteTextLayout> m_tipLayout, m_letterLayout;
+    ComPtr<IDWriteInlineObject> m_ellipsis;   // "…" for a name that cannot fit on the screen
     std::wstring m_tipKey, m_letterKey;
     float m_letterFormatSize = 0;
     bool m_hasMdl2 = false;

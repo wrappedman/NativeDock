@@ -34,9 +34,6 @@ public:
 
     // Index into Apps() of the running app matching the item, or -1.
     int FindAppForItem(const DockItemConfig& item) const;
-    // True when any process matching the item exists (even without windows).
-    bool IsItemRunning(const DockItemConfig& item) const;
-    bool IsExeRunning(const std::wstring& exePath) const;
 
     // Extracts "<Name>_<PublisherId>" from a WindowsApps package full name.
     static std::wstring PackageFamilyFromPath(const std::wstring& exePath);

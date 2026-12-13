@@ -948,7 +948,7 @@ void SettingsWindow::CreateControls() {
     m_chkAutoHide = Chk(L"Automatically hide the dock when the mouse leaves", X + 5, Y + 216, IDC_CHK_AUTOHIDE, Tab::General);
     L(L"Hide delay:", X + 5, Y + 246, 110, 22, Tab::General);
     m_trHideDelay = Track(X + 120, Y + 242, IDC_TR_HIDEDELAY, Tab::General);
-    TrackRange(m_trHideDelay, 2, 40);   // ×50 ms
+    TrackRange(m_trHideDelay, 2, 100);   // ×50 ms: 100 - 5000, the range ClampSettings allows
     m_lblHideDelay = L(L"", X + 370, Y + 242, 90, 28, Tab::General);
 
     // ---- Appearance ---------------------------------------------------------
@@ -1155,7 +1155,7 @@ void SettingsWindow::LoadFromConfig() {
     TrackPos(m_trMargin, s.edgeMargin);
     SetWndText(m_lblMargin, LabelInt(s.edgeMargin, L" px"));
     Check(m_chkAutoHide, s.autoHide);
-    TrackPos(m_trHideDelay, std::clamp(s.hideDelayMs, 100, 2000) / 50);
+    TrackPos(m_trHideDelay, std::clamp(s.hideDelayMs, 100, 5000) / 50);
     SetWndText(m_lblHideDelay, LabelInt(s.hideDelayMs, L" ms"));
     EnableWindow(m_trHideDelay, s.autoHide);
     EnableWindow(m_lblHideDelay, s.autoHide);
@@ -1208,7 +1208,7 @@ void SettingsWindow::ReadUiIntoConfig() {
     if (alignment >= 0 && alignment <= 2) s.alignment = static_cast<DockAlignment>(alignment);
     s.edgeMargin = TrackPos(m_trMargin);
     s.autoHide = IsChecked(m_chkAutoHide);
-    s.hideDelayMs = std::clamp(TrackPos(m_trHideDelay) * 50, 100, 2000);
+    s.hideDelayMs = std::clamp(TrackPos(m_trHideDelay) * 50, 100, 5000);
 
     s.theme = static_cast<ThemeMode>(std::clamp(ComboSel(m_cmbTheme), 0, 2));
     s.iconSize = static_cast<float>(TrackPos(m_trIconSize));

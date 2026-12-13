@@ -8,8 +8,10 @@ A macOS-style application dock for Windows 10/11 — written in C++17 with Win32
 ## Features
 
 - **macOS-like dock behaviour**: magnification that follows the pointer, bounce on launch,
-  running indicators, tooltips (above the icon on a bottom dock, beside it on a left/right dock),
-  drag icons to reorder, drag an icon off the dock to remove it,
+  a running indicator that follows the app being open (lit while the app owns a window, gone once
+  the last one is closed), tooltips that name the icon (anchored to it on every edge — above it on
+  a bottom dock, beside it on a left/right dock; a name is shortened only when the screen cannot
+  hold it), drag icons to reorder, drag an icon off the dock to remove it,
   drag a running (unpinned) app onto the pinned area to keep it, drop files onto an app to open them.
 - **Separators** (`|`) between groups — add, drag, remove like any other icon.
 - **Frosted-glass pill** — DWM blurs whatever is behind the dock (accent blur-behind masked to the
@@ -135,6 +137,11 @@ tools/xcompile.sh           cross-compile check with Zig's MinGW-w64 (Linux/macO
 
 - The frosted glass uses DWM's undocumented `SetWindowCompositionAttribute` accent policy
   (stable since Windows 10 1803); without it the pill is drawn with a plain translucent fill.
+- The running dot follows the app's *windows*, which is what the user sees as "open" and what a
+  click activates. An app that keeps nothing but a hidden background process (a helper of a closed
+  app, or an app that lives in the notification area) shows no dot and is started again by a click;
+  on Windows far more apps leave such processes behind than on macOS, where "any process exists"
+  would leave the dot lit for an app the user has closed.
 - With *auto-hide* enabled the dock is shown for 3 s after start / a settings change and then slides
   away; move the mouse to the bottom (or left/right) edge of the screen to reveal it, as on macOS.
 - `resources/sample.png` referenced by the design brief is not part of the repository.

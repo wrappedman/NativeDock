@@ -17,7 +17,11 @@ void DockModel::Rebuild(const std::vector<DockItemConfig>& items, const DockSett
         m_entries.push_back(e);
 
         m_itemApp[i] = procs.FindAppForItem(items[i]);
-        m_itemRunning[i] = (m_itemApp[i] >= 0 || procs.IsItemRunning(items[i])) ? 1 : 0;
+        // macOS lights the running dot for an app that is actually open. On Windows many apps
+        // keep helper processes alive after their last window is closed (Edge, Teams, ...), so
+        // "any process with this name exists" would keep the dot lit for a closed app - and
+        // clicking it launches a second instance instead of activating the open one.
+        m_itemRunning[i] = (m_itemApp[i] >= 0) ? 1 : 0;
     }
 
     auto pushAutoSeparator = [&]() {

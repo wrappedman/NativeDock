@@ -31,7 +31,7 @@ public:
     int ItemCount() const { return m_itemCount; }
     int EntryForItem(int itemIndex) const;        // -1 if the item is not shown
     int ItemInsertIndexForEntry(int entryIndex) const;  // config index where an item dropped before `entryIndex` lands
-    bool IsItemRunning(int itemIndex) const;      // any matching process
+    bool IsItemRunning(int itemIndex) const;      // the app is open (it owns a window)
     int ItemApp(int itemIndex) const;             // index of the matching app with windows, or -1
 
 private:

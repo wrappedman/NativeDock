@@ -187,15 +187,6 @@ void ProcessMonitor::BuildApps() {
     m_apps = std::move(apps);
 }
 
-bool ProcessMonitor::IsExeRunning(const std::wstring& exePath) const {
-    std::wstring name = ToLower(GetFileName(exePath));
-    if (name.empty()) return false;
-    for (const auto& kv : m_procs) {
-        if (kv.second.name == name) return true;
-    }
-    return false;
-}
-
 int ProcessMonitor::FindAppForItem(const DockItemConfig& item) const {
     if (item.isSeparator || item.targetPath.empty()) return -1;
     TargetInfo t = ClassifyTarget(item.targetPath);
@@ -225,24 +216,6 @@ int ProcessMonitor::FindAppForItem(const DockItemConfig& item) const {
         }
     }
     return -1;
-}
-
-bool ProcessMonitor::IsItemRunning(const DockItemConfig& item) const {
-    if (FindAppForItem(item) >= 0) return true;
-    if (item.isSeparator || item.targetPath.empty()) return false;
-    TargetInfo t = ClassifyTarget(item.targetPath);
-    switch (t.kind) {
-    case TargetKind::File:
-        return IsExeRunning(t.data);
-    case TargetKind::Uri: {
-        std::wstring proc = ProcessNameForUri(t.data);
-        if (proc.empty()) return false;
-        for (const auto& kv : m_procs) if (kv.second.name == proc) return true;
-        return false;
-    }
-    default:
-        return false;
-    }
 }
 
 } // namespace NativeDock
